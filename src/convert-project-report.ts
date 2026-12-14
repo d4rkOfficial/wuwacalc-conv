@@ -84,6 +84,8 @@ export interface ReportEntry {
 export interface ProjectReport {
     code: string
     title: string
+    /** 原方案作者备注（`GET /api/schemes/{code}` 的 `description`） */
+    authorNote?: string
     generatedAt: string
     team: {
         slot: number
@@ -435,6 +437,7 @@ export const buildProjectReport = (
     detailTitle: string,
     parts: ConvertedProjectParts,
     engine?: ReportEngineComparison,
+    authorNote?: string,
 ): ProjectReport => {
     const calc = parts.calculation.phase.data
     const bindings = calc?.damageEntryBuffSetIds ?? {}
@@ -530,6 +533,7 @@ export const buildProjectReport = (
     const report = {
         code,
         title: detailTitle,
+        ...(authorNote !== undefined ? { authorNote } : {}),
         generatedAt: new Date().toISOString(),
         team: parts.team.slots.map((slot, index) => ({
             slot: index,
@@ -673,5 +677,6 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
         verdictHeadline,
         compare,
         cardNames,
+        authorNote: report.authorNote,
     })
 }

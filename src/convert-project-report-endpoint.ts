@@ -45,6 +45,8 @@ export const handleProjectReport = async (
         code,
         detail.detail?.title ?? "",
         parts,
+        undefined,
+        detail.detail?.description ?? "",
     )
     const profile = parts.team.conditionProfile
     const matchedIndex = variants.findIndex((variant) => {

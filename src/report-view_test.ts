@@ -25,6 +25,7 @@ const baseData = (version: "v1" | "v2"): ReportViewData => ({
         { label: "操作块", value: "18 个", note: "按键反查 · 不改伤害" },
     ],
     cardNames: ["今汐", "长离"],
+    authorNote: "第一行备注\n第二行备注",
 })
 
 Deno.test("统一报告视图：v1 / v2 卡片数据类型一模一样", () => {
@@ -38,7 +39,7 @@ Deno.test("统一报告视图：v1 / v2 卡片数据类型一模一样", () => {
         JSON.stringify(labels(v1)) === JSON.stringify(labels(v2)),
         "v1/v2 卡片标签一致",
     )
-    strictEqual(labels(v1).join("|"), "编队详情|鸣潮屋和椰果工具箱对比")
+    strictEqual(labels(v1).join("|"), "编队详情|鸣潮屋和椰果工具箱对比|作者备注")
 
     // 对比卡三行标签与顺序：完全相同
     const cmp = (html: string) =>
@@ -67,12 +68,43 @@ Deno.test("统一报告视图：整页不出现『官方』且无下载链接", 
     }
 })
 
-Deno.test("统一报告视图：两张卡片立绘左 / 右", () => {
+Deno.test("统一报告视图：三张卡片立绘左 / 右 / 左", () => {
     const html = renderReportView(baseData("v1"))
     assert(html.includes("rv-left"), "左卡")
     assert(html.includes("rv-right"), "右卡")
     const sides = (html.match(/class="rv-card rv-(left|right)/g) ?? []).map((m) =>
         m.includes("left") ? "L" : "R"
     )
-    strictEqual(sides.join(""), "LR")
+    strictEqual(sides.join(""), "LRL")
+})
+
+Deno.test("统一报告视图：作者备注卡叠底三号位角色、位于左侧", () => {
+    const html = renderReportView(baseData("v1"))
+    const cards = html.split('<section class="rv-card').slice(1)
+    strictEqual(cards.length, 3, "共三张卡片")
+    const noteCard = cards[2]
+    assert(noteCard.includes("rv-left"), "备注卡位于左侧")
+    assert(noteCard.includes("rv-card-index\">03"), "编号 03")
+    assert(noteCard.includes("rv-card-label\">作者备注"), "标题作者备注")
+    // 叠底立绘取三号位角色（折枝）
+    assert(noteCard.includes('data-palette="折枝"'), "叠底取三号位角色")
+})
+
+Deno.test("统一报告视图：作者备注保留换行、转义特殊字符", () => {
+    const html = renderReportView(baseData("v1"))
+    assert(html.includes("第一行备注\n第二行备注"), "保留换行（CSS pre-wrap）")
+    const risky = renderReportView({
+        ...baseData("v1"),
+        authorNote: "<script>alert(1)</script>",
+    })
+    assert(!risky.includes("<script>alert(1)</script>"), "备注需转义")
+    assert(risky.includes("&lt;script&gt;alert(1)&lt;/script&gt;"))
+})
+
+Deno.test("统一报告视图：作者没写备注时用占位文案", () => {
+    for (const note of [undefined, "", "   "]) {
+        const html = renderReportView({ ...baseData("v1"), authorNote: note })
+        assert(html.includes("作者很懒，没写备注。"), "空备注显示占位文案")
+        assert(html.includes("rv-note is-empty"), "空备注样式")
+    }
 })

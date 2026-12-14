@@ -91,6 +91,8 @@ const render = (input: {
     damageBlocks: number
     buffs: number
     ok: boolean
+    /** 原方案作者备注（目录 `description`） */
+    authorNote?: string
 }): string => {
     const relPct = (input.rel * 100).toFixed(4)
     const roster = input.team
@@ -135,6 +137,7 @@ const render = (input: {
         }（偏差 ${relPct}%）`,
         compare,
         cardNames,
+        authorNote: input.authorNote,
     })
 }
 
@@ -147,6 +150,11 @@ export const handleV2Report = async (
     const catalogRes = await fetchV2Catalog(env)
     const ref = catalogRes.ok ? resolveV2Scheme(catalogRes.data, raw) : null
     if (!ref) return errorResponse(404, "v2 方案不存在")
+    // 作者备注只存在目录的 scheme.description 里（project.json 不带）
+    const authorNote = catalogRes.ok
+        ? (catalogRes.data.schemes ?? [])
+            .find((scheme) => scheme.code === raw)?.description ?? ""
+        : ""
 
     const converted = await fetchAndConvertV2(
         { code: ref.code, tier: ref.tier },
@@ -209,6 +217,7 @@ export const handleV2Report = async (
         damageBlocks: converted.stats.damageBlocks,
         buffs: converted.stats.buffs,
         ok,
+        authorNote,
     }), {
         status: 200,
         headers: {

@@ -2,12 +2,13 @@
  * 统一报告视图：v1 与 v2 报告页共用同一套数据模型、同一段渲染逻辑和同一份样式，
  * 保证「v1 / v2 详情页列出的数据类型一模一样」。
  *
- * 详情页只有两类卡片，两边字段完全相同：
+ * 详情页统一为三张卡片，两边字段完全相同：
  * - 卡片 01「编队详情」：队伍三行，每行 角色头像 + 角色名 + 武器/配装；
- * - 卡片 02「鸣潮屋和椰果工具箱对比」：总伤结论 + 转换结果（Buff / 参考线 / 操作块 各多少个）。
+ * - 卡片 02「鸣潮屋和椰果工具箱对比」：总伤结论 + 转换结果（Buff / 参考线 / 操作块 各多少个）；
+ * - 卡片 03「作者备注」：原方案作者写的备注（空备注用统一占位文案），立绘取三号位角色，位于左侧。
  *
  * 约定：整页不出现「官方」一词，来源统一写作「鸣潮屋」（wuwacalc），
- * 目标写作「椰果工具箱」。报告头共用，两张卡片立绘左 / 右，文字贴对侧，
+ * 目标写作「椰果工具箱」。报告头共用，三张卡片立绘左 / 右 / 左，文字贴对侧，
  * 卡片配色由该角色立绘运行时取色（--p1/--p2/--p3）驱动，不含下载链接。
  */
 
@@ -40,9 +41,14 @@ export interface ReportViewData {
     verdictHeadline: string
     /** 转换结果统计，v1 / v2 字段与顺序完全一致 */
     compare: ReportCompareRow[]
-    /** 两张卡片的角色，分别对应左 / 右 */
+    /** 两张卡片的角色，分别对应左 / 右（第三张「作者备注」用三号位角色） */
     cardNames: [string, string]
+    /** 原方案作者备注；空 / 缺省时显示占位文案 */
+    authorNote?: string
 }
+
+/** 作者没写备注时的占位文案 */
+export const EMPTY_AUTHOR_NOTE = "作者很懒，没写备注。"
 
 /** 兼容旧签名：报告行模型仍对外导出，供 endpoint 组装明细使用 */
 export interface ReportRow {
@@ -124,8 +130,18 @@ const renderCompare = (data: ReportViewData): string => {
     return verdictInner
 }
 
+/** 作者备注：保留换行，空备注落占位文案 */
+const renderAuthorNote = (note: unknown): string => {
+    const text = String(note ?? "").trim()
+    return `<blockquote class="rv-note${text ? "" : " is-empty"}">
+    <p class="rv-note-text">${esc(text || EMPTY_AUTHOR_NOTE)}</p>
+  </blockquote>`
+}
+
 export const renderReportView = (data: ReportViewData): string => {
     const [leftName, rightName] = data.cardNames
+    // 第三张卡片的叠底立绘固定取三号位角色（缺位时由页面调色板兜底）
+    const thirdName = data.team[2]?.name ?? ""
     const cards = [
         renderCard("01", "编队详情", leftName, "left", renderTeam(data.team)),
         renderCard(
@@ -135,6 +151,7 @@ export const renderReportView = (data: ReportViewData): string => {
             "right",
             renderCompare(data),
         ),
+        renderCard("03", "作者备注", thirdName, "left", renderAuthorNote(data.authorNote)),
     ].join("\n")
 
     const meta = data.meta.map((item) => `<span>${item}</span>`).join("")
@@ -218,6 +235,12 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 .rv-row-value{font-size:21px;font-weight:750;font-variant-numeric:tabular-nums;color:var(--p1)}
 .rv-row-note{font-size:12px;color:var(--rv-ink3)}
 .rv-empty{color:var(--rv-ink3);font-size:14px}
+
+.rv-note{position:relative;margin:0;padding:12px 20px 20px;border-radius:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--p1) 8%,var(--rv-card)),var(--rv-card) 72%);border:1px solid var(--rv-rule);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--p1) 8%,transparent);overflow:hidden}
+.rv-note::before{content:"“";display:block;height:26px;font:700 52px/0.8 Georgia,"Times New Roman",serif;color:color-mix(in srgb,var(--p1) 42%,transparent);text-align:right;pointer-events:none;user-select:none}
+.rv-note::after{content:"";position:absolute;right:0;bottom:0;width:42%;height:3px;background:linear-gradient(90deg,transparent,var(--p1),var(--p2));opacity:.65}
+.rv-note-text{position:relative;z-index:1;margin:4px 0 0;font-size:15px;line-height:1.85;color:var(--rv-ink);white-space:pre-wrap;overflow-wrap:anywhere;text-align:left}
+.rv-note.is-empty .rv-note-text{color:var(--rv-ink3);font-size:14px}
 
 .rv-foot{display:flex;justify-content:space-between;gap:12px;margin-top:34px;padding-top:20px;border-top:1px solid var(--rv-rule);font-size:12px;color:var(--rv-ink3)}
 
