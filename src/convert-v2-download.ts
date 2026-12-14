@@ -1,44 +1,25 @@
 /**
- * 端点：`GET /share/v2/{code}__{tier}/download` —— v2 鸣算屋工程下载并导入。
+ * 端点：`GET /share/{code}/download` 中的 v2 分支 —— v2 鸣算屋工程下载并导入。
  *
- * 契约与 v1 的 `/share/{code}/download` 相同：返回椰果工程 JSON 附件，工具箱
- * `parseProjectFile()` 可直接导入。数据来自 v2 官方 `project.json`（天然总伤一致），
+ * 契约与 v1 相同（见 wuwa-afyg-share docs/api.md 最小集）：返回椰果工程 JSON 附件，
+ * 工具箱 `parseProjectFile()` 可直接导入。数据来自 v2 官方 `project.json`（天然总伤一致），
  * 本层做「格式适配 + 时序排轴转操作块」增强（见 convert-v2-project.ts）。
+ *
+ * **一个方案 = 一个工程**：分享码只带 `v2-{方案码}`，不含 tier。同一方案的多档
+ * 配置合成为一个工程，下载时按主档（base 优先，否则第一档）定位官方 project.json。
  */
 
+import { decodeShareCode } from "./share-code.ts"
 import { fetchAndConvertV2 } from "./convert-v2-project.ts"
 import { fetchV2Catalog } from "./wuwacalc-v2.ts"
-import { v2TierKey } from "./convert-v2-list.ts"
-import type { WuwaV2Catalog } from "./wuwacalc-v2-types.ts"
+import { resolveV2Scheme } from "./convert-v2-list.ts"
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
 import { errorResponse, json } from "./http.ts"
 import type { Bindings } from "./http.ts"
 import { projectCache } from "./project-cache.ts"
 
-/** v2 下载路由：`/share/v2/{code}__{tier}/download`，tier 省略时按 base */
-export const V2_SHARE_DOWNLOAD_PATTERN = /^\/share\/v2\/([^/]+)\/download$/
-
-/** 分享 key 白名单（防越界），形如 `MC-XXXXXX__base` */
-const V2_TIER_KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}(?:__[A-Za-z0-9_-]{1,64})?$/
-
-/** 解析 key → { code, tier } */
-export const parseV2TierKey = (key: string): { code: string; tier: string } => {
-    const at = key.indexOf("__")
-    return at >= 0
-        ? { code: key.slice(0, at), tier: key.slice(at + 2) }
-        : { code: key, tier: "base" }
-}
-
-/** 从 catalog 里反查标题（用于文件名与报告） */
-const findTitle = (catalog: WuwaV2Catalog, code: string, tier: string): string => {
-    for (const scheme of catalog.schemes ?? []) {
-        if (scheme.code !== code) continue
-        const key = `${code}/${tier || "base"}`
-        const found = (scheme.tiers ?? []).find((t) => t.key === key)
-        return found?.title || scheme.title || code
-    }
-    return code
-}
+/** v2 方案码白名单：防越界，形如 `MC-XXXXXX` */
+const V2_CODE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 const encodeFilenameValue = (value: string): string =>
     encodeURIComponent(value).replace(
@@ -59,18 +40,22 @@ const attachmentResponse = (
     ...extra,
 })
 
-/** 端点实现 */
+/**
+ * 端点实现。入参是**已剥离 `v2-` 前缀**的方案码。
+ */
 export const handleV2DownloadProject = async (
-    key: string,
+    code: string,
     env: Bindings,
     baseUrl: string,
 ): Promise<Response> => {
-    if (!V2_TIER_KEY_PATTERN.test(key)) {
+    const decoded = decodeShareCode(code)
+    const raw = decoded.raw
+    if (!V2_CODE_PATTERN.test(raw)) {
         return errorResponse(400, "v2 分享码格式不合法")
     }
-    const ref = parseV2TierKey(key)
+
     const cache = projectCache()
-    const cacheKey = "v2:" + key
+    const cacheKey = "v2:" + raw
     const cached = await cache.get(cacheKey, baseUrl)
     if (
         cached && !cached.degraded &&
@@ -82,13 +67,16 @@ export const handleV2DownloadProject = async (
         })
     }
 
-    // 目录拿到标题即可（失败不影响工程本身）
     const catalogRes = await fetchV2Catalog(env)
-    const title = catalogRes.ok
-        ? findTitle(catalogRes.data, ref.code, ref.tier)
-        : ref.code
+    if (!catalogRes.ok) return catalogRes.response
+    const resolved = resolveV2Scheme(catalogRes.data, raw)
+    if (!resolved) return errorResponse(404, "v2 方案不存在")
 
-    const result = await fetchAndConvertV2(ref, env, title)
+    const result = await fetchAndConvertV2(
+        { code: resolved.code, tier: resolved.tier },
+        env,
+        resolved.title,
+    )
     if (!result.ok) return result.response
 
     await cache.put(cacheKey, baseUrl, {
@@ -102,5 +90,3 @@ export const handleV2DownloadProject = async (
         "x-v2-op-blocks": String(result.stats.opBlocks),
     })
 }
-
-export { v2TierKey }

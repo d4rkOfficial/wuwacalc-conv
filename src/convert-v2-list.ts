@@ -1,9 +1,11 @@
 /**
- * 端点：`/api/v2/projects` —— v2 鸣算屋的工坊「工程广场」列表。
+ * v2 鸣算屋的工坊「工程广场」列表（已并入 GET /api/public/projects）。
  *
  * 上游：`GET /v2/api/library/catalog.json`（静态目录，~390KB）。
- * 目录里每个 scheme 可能有多档 tier，这里把**每档 tier 展开成一张卡**（与工坊列表口径一致），
- * 因为每档的队伍 / 总伤 / 轴长都不同，下载时也要按 tier key 定位工程文件。
+ *
+ * **一个方案 = 一个工程**：同一 scheme 的多档配置（共鸣链 / 精炼 / 武器）合成为
+ * 一张卡、一个分享码 `v2-{code}`，不再逐 tier 展开。卡片数据取方案主档（base 优先，
+ * 否则第一档）；下载时再按同一主档定位官方 project.json。
  */
 
 import {
@@ -11,6 +13,7 @@ import {
     fetchV2Catalog,
 } from "./wuwacalc-v2.ts"
 import { json } from "./http.ts"
+import { encodeShareCode } from "./share-code.ts"
 import type {
     CoconutProject,
     CoconutProjectListResponse,
@@ -23,19 +26,49 @@ import type {
 } from "./wuwacalc-v2-types.ts"
 import { optionalString, toInt } from "./utils.ts"
 
-/** 编码 tier 到下载链接用的 key：`{code}__{tier}` */
-export const v2TierKey = (code: string, tierKey: string): string => {
-    const tier = tierKey.includes("/") ? tierKey.split("/").slice(1).join("/") : tierKey
-    return `${code}__${tier || "base"}`
+/** 从 `MC-XXXX/base` 这样的 key 里取纯 tier 段（无斜杠时原样返回） */
+export const tierSegment = (key: string): string =>
+    key && key.includes("/") ? key.slice(key.indexOf("/") + 1) : "base"
+
+/**
+ * 方案的合成代表档：取配置最高的档（共鸣链 + 精炼总和最大，并列时总伤高者优先）。
+ *
+ * 一个方案的多档配置用条件 buff 表达：高配档的 buff 带 `chain`/`refinement` 门槛，
+ * 取最高档作为唯一工程即可覆盖全部档位——导入后用户调低链阶，高链 buff 自动失效。
+ * 因此代表档必须是 buff 最全的那一档（通常就是满链满精）。
+ */
+export const primaryTierOf = (
+    scheme: WuwaV2CatalogScheme,
+): WuwaV2CatalogTier | undefined => {
+    const tiers = scheme.tiers ?? []
+    if (!tiers.length) return undefined
+    const gear = (t: WuwaV2CatalogTier) =>
+        (t.team ?? []).reduce(
+            (sum, m) => sum + (toInt(m.chain, 0) + toInt(m.refinement, 0)),
+            0,
+        )
+    return [...tiers].sort((a, b) => {
+        const d = gear(b) - gear(a)
+        return d !== 0 ? d : (toInt(b.total, 0) - toInt(a.total, 0))
+    })[0]
 }
 
-/** 从 `MC-XXXX/base` 这样的 key 里取纯 tier 段 */
-const tierSegment = (key: string): string =>
-    key.includes("/") ? key.slice(key.indexOf("/") + 1) : "base"
-
-/** v2 列表面试：主档优先，其次按 total 降序 */
-const tierOrder = (tier: WuwaV2CatalogTier): number =>
-    tier.key?.endsWith("/base") ? 0 : 1
+/** 从 catalog 按方案码反查 → 代表档定位 { ref, tier, title }，供下载/报告共用 */
+export const resolveV2Scheme = (
+    catalog: WuwaV2Catalog,
+    code: string,
+): { code: string; tier: string; title: string; tierMeta?: WuwaV2CatalogTier } | null => {
+    const scheme = (catalog.schemes ?? []).find((s) => s.code === code)
+    if (!scheme) return null
+    const tier = primaryTierOf(scheme)
+    const tierKey = tierSegment(tier?.key ?? "")
+    return {
+        code,
+        tier: tierKey,
+        title: tier?.title || scheme.title || code,
+        tierMeta: tier,
+    }
+}
 
 const toIso = (value: unknown): string => {
     if (typeof value === "string" && value) {
@@ -46,18 +79,18 @@ const toIso = (value: unknown): string => {
     return new Date(0).toISOString()
 }
 
-/** 单个 tier → 工坊列表卡片 */
-export const convertV2TierToProject = (
+/** 单个方案（取主档代表）→ 工坊列表卡片 */
+export const convertV2SchemeToProject = (
     scheme: WuwaV2CatalogScheme,
-    tier: WuwaV2CatalogTier,
 ): CoconutProject => {
     const code = optionalString(scheme.code) ?? ""
-    const tierKey = optionalString(tier.key) ?? `${code}/base`
-    const names = (tier.team ?? [])
+    const shareCode = encodeShareCode("v2", code)
+    const tier = primaryTierOf(scheme)
+    const names = (tier?.team ?? [])
         .map((member) => optionalString(member?.name))
         .filter((name): name is string => !!name)
 
-    const slots: CoconutTeamPreviewSlot[] = (tier.team ?? []).map((member) => ({
+    const slots: CoconutTeamPreviewSlot[] = (tier?.team ?? []).map((member) => ({
         character: optionalString(member?.name) ?? null,
         weapon: optionalString(member?.weapon) ?? null,
         triggerSets: [],
@@ -67,16 +100,15 @@ export const convertV2TierToProject = (
     }))
 
     return {
-        // id 用 code__tier 保证多档卡的 id 唯一
-        id: v2TierKey(code, tierKey),
-        code: v2TierKey(code, tierKey),
-        title: optionalString(tier.title) || optionalString(scheme.title) || "（未命名方案）",
+        id: shareCode,
+        code: shareCode,
+        title: optionalString(tier?.title) || optionalString(scheme.title) || "（未命名方案）",
         // v2 作者标注前缀，由前端/列表两者都可见（列表侧是 v2@，报告侧另加）
         authorName: "v2@" + (optionalString(scheme.author) || "匿名"),
         tags: [
             optionalString(scheme.ranking?.axisKind) === "global" ? "全局轴" :
                 optionalString(scheme.ranking?.axisKind) === "loop" ? "循环轴" : "",
-            optionalString(tier.ranking?.entryType) || "",
+            optionalString(tier?.ranking?.entryType) || "",
         ].filter(Boolean),
         gameVersion: null,
         teamPreview: {
@@ -90,29 +122,20 @@ export const convertV2TierToProject = (
     }
 }
 
-/** catalog → 工坊列表响应体 */
+/** catalog → 工坊列表响应体（一个 scheme 一张卡） */
 export const convertV2CatalogToProjectList = (
     catalog: WuwaV2Catalog | null | undefined,
     options: { page?: number; perPage?: number } = {},
 ): CoconutProjectListResponse => {
     const schemes = Array.isArray(catalog?.schemes) ? catalog!.schemes! : []
-    // 展开所有 tier，主档在前
-    const all: { scheme: WuwaV2CatalogScheme; tier: WuwaV2CatalogTier }[] = []
-    for (const scheme of schemes) {
-        const tiers = [...(scheme.tiers ?? [])].sort((a, b) => {
-            const d = tierOrder(a) - tierOrder(b)
-            return d !== 0 ? d : (toInt(b.total, 0) - toInt(a.total, 0))
-        })
-        for (const tier of tiers) all.push({ scheme, tier })
-    }
 
     const page = Math.max(1, options.page ?? 1)
     const perPage = Math.max(1, options.perPage ?? 12)
     const start = (page - 1) * perPage
-    const projects = all.slice(start, start + perPage)
-        .map(({ scheme, tier }) => convertV2TierToProject(scheme, tier))
+    const projects = schemes.slice(start, start + perPage)
+        .map(convertV2SchemeToProject)
 
-    return { projects, total: all.length, page, perPage }
+    return { projects, total: schemes.length, page, perPage }
 }
 
 /** 把搜索串归一化为 v2 分页参数 */
@@ -158,5 +181,3 @@ export const handleV2ListProjects = async (
         "cache-control": `public, max-age=${V2_CATALOG_CACHE_SECONDS}`,
     })
 }
-
-export { tierSegment }

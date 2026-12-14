@@ -89,15 +89,15 @@ const v2Catalog = {
 }
 
 const sampleV1 = {
-    order: "01", title: "顶配秧千穗", author: "南边", code: "MC-HYWBJ2",
-    reportHref: "/share/MC-HYWBJ2", version: "v1" as PlazaVersion,
+    order: "01", title: "顶配秧千穗", author: "南边", code: "v1-MC-HYWBJ2",
+    reportHref: "/share/v1-MC-HYWBJ2", version: "v1" as PlazaVersion,
     names: ["秧秧·玄翎"], tags: ["全局轴"], downloads: 46,
     createdAt: "2026-10-08T11:26:11.661+00:00", dps: 608072.87, duration: 120,
     level: 100, res: 20, config: "6+5", description: "椰果界最高的山属于是。",
 }
 const sampleV2 = {
-    order: "01", title: "心灯卜双延心流程", author: "tta", code: "MC-23GLXE__base",
-    reportHref: "/share/v2/MC-23GLXE__base", version: "v2" as PlazaVersion,
+    order: "01", title: "心灯卜双延心流程", author: "tta", code: "v2-MC-23GLXE",
+    reportHref: "/share/v2-MC-23GLXE", version: "v2" as PlazaVersion,
     names: ["心", "灯灯", "卜灵"], tags: ["循环轴"], downloads: 0,
     createdAt: "2026-10-21T00:00:00.000Z", dps: 73787.28, duration: 25,
     level: 0, res: 0, config: "0+1 / 6+5 / 6+5", description: "参考流程",
@@ -133,8 +133,8 @@ Deno.test("首页：作者标注 v1@ / v2@", () => {
 })
 
 Deno.test("首页：报告路径按版本区分", () => {
-    assertEquals(reportHrefOf("v1", "MC-A"), "/share/MC-A")
-    assertEquals(reportHrefOf("v2", "MC-A__base"), "/share/v2/MC-A__base")
+    assertEquals(reportHrefOf("v1", "MC-A"), "/share/v1-MC-A")
+    assertEquals(reportHrefOf("v2", "MC-A"), "/share/v2-MC-A")
 })
 
 // ── 视图模型 ──────────────────────────────────────────────────────────────────
@@ -160,20 +160,16 @@ Deno.test("首页：v1 卡片显示全队链阶，并优先用全队 0+1 变体�
     assert(project.reportHref.startsWith("/share/"), "v1 报告路径")
 })
 
-Deno.test("首页：v2 卡片取 tier 的队伍 / 总伤 / 轴长，DPS 现算", () => {
-    const project = toV2HomeProject(
-        v2Catalog.schemes[0] as never,
-        v2Catalog.schemes[0].tiers[0] as never,
-        0,
-    )
+Deno.test("首页：v2 卡片取代表档的队伍 / 总伤 / 轴长，DPS 现算", () => {
+    const project = toV2HomeProject(v2Catalog.schemes[0] as never, 0)
     assertEquals(project.version, "v2")
     assertEquals(project.title, "心灯卜双延心流程")
     assertEquals(project.names, ["心", "灯灯", "卜灵"])
     assertEquals(project.duration, 25)
     // 1844682 / 25 = 73787.28
     assertEquals(Math.round(project.dps), 73787)
-    assertEquals(project.code, "MC-23GLXE__base")
-    assertEquals(project.reportHref, "/share/v2/MC-23GLXE__base")
+    assertEquals(project.code, "v2-MC-23GLXE")
+    assertEquals(project.reportHref, "/share/v2-MC-23GLXE")
     assertEquals(project.config, "0+1 / 6+5 / 6+5")
 })
 
@@ -198,8 +194,8 @@ Deno.test("首页：作者标注 v1@ / v2@，卡片链到对应报告", () => {
     })
     assert(html.includes("v1@南边"), "v1 作者标注")
     assert(html.includes("v2@tta"), "v2 作者标注")
-    assert(html.includes('href="/share/MC-HYWBJ2"'), "v1 报告链接")
-    assert(html.includes('href="/share/v2/MC-23GLXE__base"'), "v2 报告链接")
+    assert(html.includes('href="/share/v1-MC-HYWBJ2"'), "v1 报告链接")
+    assert(html.includes('href="/share/v2-MC-23GLXE"'), "v2 报告链接")
 })
 
 Deno.test("首页：不展示任何使用方法截图（无 usage-figure）", () => {
