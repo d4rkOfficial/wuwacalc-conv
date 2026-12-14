@@ -1,16 +1,11 @@
 /**
  * 端点：`GET /share/{code}`（HTML）。
  *
- * 输入鸣算屋分享码，输出：
- * - 转换后的逐条目 Buff 绑定与乘区汇总；
- * - 浏览器本地复核所需的转换工程：页面用鸣算屋 iframe + 线上椰果工具箱
- *   fast-calc iframe 现场重算，不在服务端预算结果。
+ * 输入鸣算屋分享码，输出：转换后的逐条目 Buff 绑定与乘区汇总，以及与分享快照
+ * 对齐的引擎审计。报告为静态快照对比，不在浏览器里做在线重算。
  */
 
-import {
-    buildCoconutProjectFile,
-    convertWuwaCalcProjectParts,
-} from "./convert-project/index.ts"
+import { convertWuwaCalcProjectParts } from "./convert-project/index.ts"
 import {
     fetchProjectDetail,
     SHARE_CODE_PATTERN,
@@ -22,7 +17,6 @@ import {
 } from "./convert-project-report.ts"
 import { loadProjectTables } from "./convert-project/tables.ts"
 import { errorResponse } from "./http.ts"
-import { FAST_CALC_URL } from "./toolbox.ts"
 import type { Bindings } from "./http.ts"
 
 /** 报告页与下载接口共用 /share/{code} 空间，这里只匹配不带 /download 的精确路径 */
@@ -31,7 +25,7 @@ export const REPORT_HTML_PATTERN = /^\/share\/([^/]+)$/
 export const handleProjectReport = async (
     code: string,
     env: Bindings,
-    origin = "",
+    _origin = "",
     configIndex?: number | null,
 ): Promise<Response> => {
     if (!SHARE_CODE_PATTERN.test(code)) {
@@ -77,24 +71,6 @@ export const handleProjectReport = async (
             memberConfigs: variant.memberConfigs ?? [],
         }))
         report.selectedConfigIndex = selectedConfigIndex
-    }
-    const file = buildCoconutProjectFile(parts, detail.detail, {
-        projectId: code,
-    })
-    report.localRecompute = {
-        code,
-        project: file.project,
-        projectUrl: origin + "/share/" + encodeURIComponent(code) +
-            "/download" +
-            (selectedConfigIndex >= 0
-                ? "?config=" + selectedConfigIndex
-                : ""),
-        toolboxUrl: env.TOOLBOX_FAST_CALC_URL || FAST_CALC_URL,
-        ...(selectedConfigIndex >= 0
-            ? {
-                memberConfigs: variants[selectedConfigIndex].memberConfigs ?? [],
-            }
-            : {}),
     }
     return new Response(renderProjectReportHtml(report), {
         status: 200,

@@ -1,14 +1,20 @@
 # WuwaCalc-Conv · 椰果工坊 · 鸣算屋转接器
 
-把 [鸣算屋](https://wuwacalc.cn) 的方案数据翻译成**椰果工坊 /
-椰果工具箱**认得的格式，让工具箱能直接浏览、导入鸣算屋的工程。
+把 [鸣算屋 v1](https://wuwacalc.cn) 与 [鸣算屋 v2](https://wuwacalc.cn/v2) 的方案数据翻译成**椰果工坊 / 椰果工具箱**认得的格式，让最新版工具箱能直接浏览、导入两个版本的工程。
 
-- **列表接口**：`/api/public/projects` 转发到鸣算屋
+- **v1 列表接口**：`/api/public/projects` 转发到鸣算屋
   `/api/public-schemes`，响应体按工坊「工程广场」的字段口径转换。
-- **下载接口**：`/share/{code}/download`
-  取方案详情，把**队伍配置、排轴、拉表、词条/环境配置**四个阶段分别转换后合成椰果工程文件（`{ version, exportedAt, project }`），当附件下载。
+- **v1 下载接口**：`/share/{code}/download`
+  取 v1 方案详情，把**队伍配置、排轴、拉表、词条/环境配置**四个阶段分别转换后合成椰果工程文件（`{ version, exportedAt, project }`），当附件下载。产物保持 `version=4`，由最新版工具箱导入时自动迁移到 v11。
+- **v2 列表接口**：`/api/v2/projects`
+  读 v2 官方目录 `/v2/api/library/catalog.json`，把每个 tier 展开成一张卡。
+- **v2 下载接口**：`/share/v2/{code}__{tier}/download`
+  取 v2 官方工程（`project.json`，本身即椰果 v7 格式）与 seed，保持信封版本，并把带时序的参考线中**能反查按键的部分转成操作块**（伤害条目 identity 不变，总伤不受影响）。
 - **主页**：`GET /`
-  是鸣算屋工程广场的展示页（服务端渲染，无前端框架、无外部资源）。
+  服务端渲染的双广场展示页：上半 `v1 鸣算屋`、下半 `v2 鸣算屋`，作者标注为 `v1@作者` / `v2@作者`，无前端框架、无使用方法截图。
+  从 [wuwa-afyg-share](https://wuwa-afyg-share.200503.xyz) 拉取的角色立绘**叠底到整页背景**：左下 v1 一号位主 C、右下 v2 一号位主 C，大标题与按钮渐变取这两个角色的主题色；每张卡片的装饰色取该队伍全队渐变（一号位主色、其余辅色）。
+  所有主色都由前端 canvas 在运行时从立绘像素聚类算出（不写死，立绘更新后配色自动跟随），结果缓存在 localStorage。
+- **报告页**：`/share/{code}` 与 `/share/v2/{code}__{tier}` 共用 `report-view.ts` 的同一套设计，**两边完全一致**：报告头 + 三张卡片（编队详情 / 一致性 / 统计明细），三卡角色立绘按左 / 右 / 左叠底、文字贴对侧，配色随角色取色，无下载链接、无衬线、无浏览器重算。
 
 ## 使用方法
 
@@ -16,24 +22,26 @@
 `https://wuwacalc-conv.200503.xyz` 新建配置，然后切换到新建的配置。
 此时「从工坊导入」便会展示鸣算屋的方案列表并可供下载。
 
-![椰果工具箱「设置 → 连接配置」：已在工坊 / 分享源新建鸣算屋转接器配置](assets/usage-light.jpg)
-
-> 相关设置截图
-
 ## 端点
 
-| 方法  | 路径                     | 说明                                                                  |
-| ----- | ------------------------ | --------------------------------------------------------------------- |
-| `GET` | `/api/public/projects`   | 工坊列表口径：`page` / `perPage` / `sort` / `q`                       |
-| `GET` | `/share/{code}/download` | 下载转换后的椰果工程文件                                              |
-| `GET` | `/share/{code}`          | 人类可读的双引擎对比 + 转换映射报告（HTML，逐角色 / 逐技能 / 逐乘区） |
+| 方法  | 路径                                  | 说明                                                                  |
+| ----- | ------------------------------------- | --------------------------------------------------------------------- |
+| `GET` | `/api/public/projects`                | v1 工坊列表口径：`page` / `perPage` / `sort` / `q`                     |
+| `GET` | `/share/{code}/download`              | 下载 v1 转换后的椰果工程文件                                          |
+| `GET` | `/share/{code}`                       | v1 人类可读的转换报告（HTML，报告头 + 编队详情 / 一致性 / 统计明细三卡片） |
+| `GET` | `/api/v2/projects`                    | v2 工坊列表口径：`page` / `perPage` / `q`                              |
+| `GET` | `/share/v2/{code}__{tier}/download`   | 下载 v2 适配后的椰果工程（时序排轴 ref→op 操作块）                    |
+| `GET` | `/share/v2/{code}__{tier}`            | v2 转换验收报告：服务端椰果引擎实算总伤 vs 官方目录 total（HTML）     |
 
-报告会在服务端把转换产物真的喂给椰果工具箱引擎，再与鸣算屋分享快照里保存的结算逐条对齐：
+两个报告页共用同一个渲染器（`src/report-view.ts`），视觉与结构完全一致：
 
-- 总伤 / 直伤 / 非直伤、逐角色合计；
-- 快照里带逐技能结果时，逐技能对比伤害与乘区（增伤、加深、易伤、抗性、防御、双暴、倍率、攻击）；
-- 快照只保存角色合计时，页面会明确提示原因：上游分享时没有写入
-  `damagePhases`、`cycles`、`_breakdown`，不是转换器漏算；页面下方会尝试用浏览器本地鸣算屋引擎重算逐技能。
+- **报告头**：双方共通的 kicker / 标题 / 元信息，标题与短线取角色主题色渐变；
+- **编队详情卡片**：队伍成员、武器、链阶 / 精炼 / 套装；
+- **一致性卡片**：v2 是服务端椰果引擎实算总伤 vs 官方目录 total（逐位一致判定）；v1 是伤害条目 / 已绑定 / 参考线等转换一致性，快照带引擎结算时附总伤对比与偏差最大的若干条逐技能；
+- **统计明细卡片**：条目 / 操作块 / 伤害块 / Buff 等统计；
+- 三卡片的角色立绘按左 / 右 / 左叠底、正文贴对侧，颜色由各自立绘运行时取色。
+
+页面不含下载链接，也不在浏览器里做在线重算；总伤一致性由服务端引擎实算（v2）与差分测试（v1）保证。
 
 URL 里的 `code` 是鸣算屋分享码（例如 `MC-J2UPE8`）。
 
@@ -52,20 +60,34 @@ deno task test:parity  # 只跑真实工程差分（4 个 gate + 6 个诊断）
 deno fmt src && deno lint src && deno check src/
 ```
 
-上游基址可用 `WUWACALC_API_BASE` 覆盖（默认 `https://wuwacalc.cn`）。
+上游基址可用 `WUWACALC_API_BASE`（v1，默认 `https://wuwacalc.cn`）与
+`WUWACALC_V2_BASE`（v2，默认 `https://wuwacalc.cn`）覆盖。
 
-换主页上的使用方法截图（同时更新 `assets/` 与内联进 worker 的副本）：
+角色立绘 / 头像映射由脚本从 wuwa-afyg-share 生成（源数据变了重跑即可，主色无需维护）：
 
 ```sh
-deno run -A scripts/build-usage-images.ts <暗色截图> <亮色截图>
+deno run -A scripts/build-portrait-art.ts   # 重新生成 src/portrait-data.ts
 ```
 
-输入建议压到 1200px 宽的 JPEG（单张约 70KB）。
+UI 端到端验收用项目内的 Playwright 脚本（需先起 `deno task dev -- --port 8899`）：
+
+```sh
+BASE=http://127.0.0.1:8899 OUT=./screenshots python3 scripts/verify-ui.py
+```
+
+它校验双广场、作者标注、无使用方法截图、首页全屏立绘与运行时取色、两个报告页设计完全一致（三卡片左 / 右 / 左、无下载链接、无衬线、取色生效），以及 v2 总伤逐位一致，并逐页截图。
 
 ## 文档
 
-字段级映射规则（乘区对照、`ratio` 与伤害条目 id、轮次与参考线、叠层拆条）见
+v1 字段级映射规则（乘区对照、`ratio` 与伤害条目 id、轮次与参考线、叠层拆条）见
 [`docs/convert-phase-mapping.md`](docs/convert-phase-mapping.md)。
+
+v2 与 v1 的工程结构不同：v2 官方 `project.json` 本身就是椰果格式（`version=7`），
+因此无需重跑四阶段转换，只做信封适配 + 排轴增强。v2 的时间线带时序，部分参考线可按
+伤害条目的技能类型反查按键（`MouseLeft`/`E`/`R`/`Q`/`F`/`SpaceBar` 等），转换为操作块；
+其余保留为参考线。伤害条目 id 由「块 id + 技能类型 + 命中名 + 基础类型」派生，与来源
+类型无关，因此 ref→op 不改变总伤与 Buff 绑定。验收报告页（`/share/v2/...`）会在服务端
+用椰果引擎实算总伤并与官方目录 `total` 逐位对比。
 
 **计算引擎与差分验收**见 [`engines/README.md`](engines/README.md)：
 
