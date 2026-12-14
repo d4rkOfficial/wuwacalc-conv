@@ -304,7 +304,7 @@ const renderPlaza = (
         } —— 稍后刷新即可。</p>`
         : ""
     return `<section class="plaza plaza-${version}" id="plaza-${version}">
-  <div class="plaza-head"><div class="plaza-head-inner pop">
+  <div class="plaza-head"><div class="plaza-head-surface"><div class="plaza-head-inner pop">
     <div class="plaza-title">
       <span class="plaza-badge ${version}">${version}</span>
       <h2>${title}</h2>
@@ -313,7 +313,7 @@ const renderPlaza = (
     <span class="section-label">${label}${
         total !== null ? ` · ${decimal.format(total)} 方案` : ""
     }</span>
-  </div></div>
+  </div></div></div>
   ${notice}
   ${list}
 </section>`
@@ -405,10 +405,10 @@ ${renderPlaza("v1", v1Projects, v1Total, input.error)}
 ${renderPlaza("v2", v2Projects, v2Total, input.v2Error)}
 
 <section class="plaza" id="endpoints">
-  <div class="plaza-head"><div class="plaza-head-inner pop">
+  <div class="plaza-head"><div class="plaza-head-surface"><div class="plaza-head-inner pop">
     <h2>接口</h2>
     <span class="section-label">Endpoints</span>
-  </div></div>
+  </div></div></div>
   <div class="endpoint-grid">
     <article class="endpoint-card pop">
       <h3 class="endpoint-name"><span class="endpoint-method">GET</span>/api/public/projects</h3>
@@ -615,8 +615,10 @@ code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb
 
 .page { max-width: 1152px; margin: 0 auto; padding: 0 24px 96px; }
 .plaza { margin-bottom: clamp(56px, 8vw, 88px); }
-/* 次级标题栏：通栏（突破 .page 宽度限制）+ 实心背景，滚动时贴顶不露背景 */
-.plaza-head { position: sticky; top: var(--nav-h); z-index: 15; margin: 0 calc(50% - 50vw) 28px; background: var(--paper); border-bottom: 1px solid var(--ink); box-shadow: 0 10px 24px -20px rgba(0, 0, 0, .55); container-type: scroll-state; }
+/* 次级标题栏：sticky 容器保持常规宽度（与卡片对齐），并作为 scroll-state 查询容器 */
+.plaza-head { position: sticky; top: 0; z-index: 40; margin: 0 0 28px; container-type: scroll-state; }
+/* 背景层：未吸顶时与卡片对齐；吸顶时负 margin 通栏铺满视口、盖住导航与背景立绘 */
+.plaza-head-surface { background: var(--paper); border-bottom: 1px solid var(--ink); box-shadow: 0 10px 24px -20px rgba(0, 0, 0, .55); transition: margin .2s ease, box-shadow .2s ease; }
 .plaza-head-inner { max-width: 1152px; margin: 0 auto; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 10px 24px 11px; border-bottom: 2px solid transparent; transition: border-color .2s ease; }
 .plaza-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .plaza-badge { font: 700 11px/1 var(--mono); padding: 4px 8px; border-radius: 4px; color: var(--on-accent); }
@@ -625,7 +627,8 @@ code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb
 .plaza-head h2 { margin: 0; font-size: clamp(24px, 3vw, 32px); font-weight: 600; letter-spacing: -.01em; }
 .plaza-site { font: 12px var(--sans); color: var(--muted, var(--ink-3)); border-bottom: 1px solid var(--rule); }
 .section-label { font-family: var(--sans); font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--ink-3); }
-@container scroll-state(stuck: top) { .plaza-head-inner { border-bottom-color: var(--accent); } .plaza-head h2 { color: var(--accent-strong); } }
+/* 仅当标题栏吸顶（stuck:top）时才通栏铺满视口；未吸顶时保持与卡片对齐的常规宽度 */
+@container scroll-state(stuck: top) { .plaza-head-surface { margin: 0 calc(50% - 50vw); border-bottom-color: var(--accent); box-shadow: 0 14px 28px -18px rgba(0, 0, 0, .7); } .plaza-head-inner { border-bottom-color: var(--accent); padding-left: clamp(20px, 6vw, 64px); padding-right: clamp(20px, 6vw, 64px); } .plaza-head h2 { color: var(--accent-strong); } }
 
 .notice { margin: 0 0 24px; padding: 14px 18px; border-left: 3px solid var(--accent-2); background: color-mix(in srgb, var(--accent-2) 8%, transparent); font-size: 15px; color: var(--ink-2); }
 .notice strong { color: var(--ink); margin-right: .5em; }
