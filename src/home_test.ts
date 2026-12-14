@@ -242,15 +242,35 @@ Deno.test("首页：背景两个角色可由 bgNames 指定，随机时多次渲
     assert(combos.size > 1, "不固定时多次渲染出现不同角色组")
 })
 
-Deno.test("首页：标题栏实心不透明，不再透出背景立绘瀑布", () => {
+Deno.test("首页：次级标题栏未吸顶常规宽度、吸顶才通栏、实心不透背景", () => {
     const html = renderHomePage({ v1Projects: [], v2Projects: [] })
     assert(
         !html.includes("color-mix(in srgb, var(--paper) 94%, transparent)"),
         "标题栏不再半透明",
     )
+    // 背景挪到 .plaza-head-surface，实心不透明
     assert(
-        /\.plaza-head-inner \{[^}]*background: var\(--paper\);/.test(html),
-        "标题栏实心背景",
+        /\.plaza-head-surface \{[^}]*background: var\(--paper\);/.test(html),
+        "标题栏背景层实心不透明",
+    )
+    // sticky 容器保持常规宽度：head 自身不再带负 margin 通栏
+    assert(
+        !/\.plaza-head \{[^}]*margin: 0 calc\(50% - 50vw\)/.test(html),
+        "未吸顶时标题栏保持常规宽度（与卡片对齐）",
+    )
+    assert(
+        /\.plaza-head \{[^}]*position: sticky; top: 0; z-index: 40;/.test(html),
+        "标题栏滚动贴顶（top:0，层级高于导航）",
+    )
+    // 通栏只在吸顶（stuck:top）时通过 surface 负 margin 实现
+    assert(
+        /@container scroll-state\(stuck: top\) \{[^}]*\.plaza-head-surface \{ margin: 0 calc\(50% - 50vw\)/.test(html),
+        "仅吸顶时标题栏通栏铺满",
+    )
+    // 三处标题栏都有背景层包裹
+    assert(
+        (html.match(/class="plaza-head-surface"/g) ?? []).length >= 3,
+        "所有次级标题栏都有背景层",
     )
 })
 

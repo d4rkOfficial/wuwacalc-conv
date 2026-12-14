@@ -5,17 +5,13 @@
  * | --- | --- | --- |
  * | `GET` | `/` | `home.ts`（工程广场展示页，HTML） |
  * | `GET` | `/assets/usage-{dark\|light}.jpg` | `home.ts`（使用方法附图） |
- * | `GET` | `/api/public/projects` | `convert-project-list.ts` |
+ * | `GET` | `/api/public/projects` | `convert-project-list.ts`（聚合 v1 + v2 工程） |
  * | `GET` | `/share/{code}/download` | `convert-project-download.ts` |
  * | `GET` | `/share/{code}` | `convert-project-report-endpoint.ts`（HTML 报告） |
  */
 
-import {
-    handleDownloadProject,
-    SHARE_DOWNLOAD_PATTERN,
-} from "./convert-project-download.ts"
+import { handleDownloadProject, SHARE_DOWNLOAD_PATTERN } from "./convert-project-download.ts"
 import { handleListProjects } from "./convert-project-list.ts"
-import { handleV2ListProjects } from "./convert-v2-list.ts"
 import {
     handleV2DownloadProject,
     V2_SHARE_DOWNLOAD_PATTERN,
@@ -75,12 +71,10 @@ export default {
         if (usage) return handleUsageImage(usage[1] as "dark" | "light")
 
         if (url.pathname === "/api/public/projects") {
+            // 聚合 v1 + v2 工程；旧 /api/v2/projects 已移除
             return await handleListProjects(url, env)
         }
-        // v2 鸣算屋：独立目录 + 官方工程适配（放在 v1 /share/{code} 之前）
-        if (url.pathname === "/api/v2/projects") {
-            return await handleV2ListProjects(url, env)
-        }
+        // v2 鸣算屋：工程适配与报告（放在 v1 /share/{code} 之前）
         const v2Report = V2_REPORT_PATTERN.exec(url.pathname)
         if (v2Report) {
             return await handleV2Report(

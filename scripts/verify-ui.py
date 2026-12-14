@@ -56,6 +56,17 @@ with sync_playwright() as p:
     )
     page = ctx.new_page()
 
+    # ── 聚合 API：/api/public/projects = v1 + v2；/api/v2/projects 已移除 ──
+    api_res = page.request.get(BASE + "/api/public/projects?perPage=50")
+    check("聚合列表接口 200", api_res.status == 200)
+    api = api_res.json()
+    codes = [p.get("code", "") for p in api.get("projects", [])]
+    check("聚合列表含 v1 与 v2 工程",
+          any("__" not in c for c in codes) and any("__" in c for c in codes),
+          f"v1={sum('__' not in c for c in codes)} v2={sum('__' in c for c in codes)}")
+    legacy = page.request.get(BASE + "/api/v2/projects")
+    check("/api/v2/projects 已移除（404）", legacy.status == 404, str(legacy.status))
+
     # ── 首页 ───────────────────────────────────────────────────────────────
     page.goto(BASE + "/", wait_until="networkidle", timeout=120000)
     page.wait_for_timeout(1200)
@@ -100,11 +111,29 @@ with sync_playwright() as p:
           and "rgb(79, 138, 134)" not in btn_bg
           and bool(body_p1),
           f"body --p1={body_p1} btn={btn_bg[:70]}")
-    # 广场标题栏：实心不透明、贴顶，不透出背后立绘瀑布
-    head_bg = page.eval_on_selector(
-        ".plaza-head-inner", "e => getComputedStyle(e).backgroundColor")
-    check("标题栏实心不透明",
-          head_bg not in ("transparent", "rgba(0, 0, 0, 0)"), head_bg)
+    # 广场标题栏：未吸顶时常规宽度（与卡片对齐），吸顶才通栏贴顶，实心不透背景
+    head_box = page.eval_on_selector(
+        ".plaza-head", "e => ({w: e.getBoundingClientRect().width, pos: getComputedStyle(e).position, bg: getComputedStyle(e.querySelector('.plaza-head-surface')).backgroundColor, surfW: e.querySelector('.plaza-head-surface').getBoundingClientRect().width})")
+    view_w = page.evaluate("window.innerWidth")
+    check("未吸顶时标题栏常规宽度（不铺满视口）",
+          head_box["w"] < view_w - 40 and abs(head_box["surfW"] - head_box["w"]) <= 2,
+          f'head={head_box["w"]:.0f} surf={head_box["surfW"]:.0f} view={view_w}')
+    check("标题栏 sticky 定位", head_box["pos"] == "sticky", head_box["pos"])
+    check("标题栏背景层实心不透明",
+          head_box["bg"] not in ("transparent", "rgba(0, 0, 0, 0)"), head_box["bg"])
+    # 滚动到 v2 广场时标题栏真正贴到屏幕顶端 top≈0，且背景层通栏铺满视口
+    page.eval_on_selector("#plaza-v2", "e => window.scrollTo(0, e.offsetTop)")
+    page.wait_for_timeout(500)
+    heads = page.eval_on_selector_all(
+        ".plaza-head", "els => els.map(e => ({top: e.getBoundingClientRect().top, w: e.getBoundingClientRect().width, z: +getComputedStyle(e).zIndex, surfW: e.querySelector('.plaza-head-surface').getBoundingClientRect().width}))")
+    stuck = [h for h in heads if abs(h["top"]) <= 2]
+    check("吸顶时标题栏真正贴顶(top≈0)",
+          len(stuck) >= 1, str([round(h["top"]) for h in heads]))
+    check("吸顶时标题栏背景层通栏铺满视口",
+          any(abs(h["surfW"] - view_w) <= 2 for h in stuck),
+          str([(round(h["top"]), round(h["surfW"])) for h in heads]))
+    check("标题栏层级高于导航(z>30)",
+          all(h["z"] > 30 for h in heads), str([h["z"] for h in heads]))
     # 卡片全队取色作用域
     card_scopes = page.eval_on_selector_all(".card[data-palette]", "els => els.length")
     check("首页卡片全队取色作用域", card_scopes > 0, f"{card_scopes} 张卡")
