@@ -81,12 +81,19 @@ Deno.test("转换报告：双引擎对比能逐技能定位乘区差异", async 
     )
     assertStringIncludes(report.markdown, "### 逐技能")
     const html = renderProjectReportHtml(report)
-    assertStringIncludes(html, "引擎审计")
+    // 新报告页：与 v2 完全一致的三卡片设计
+    assertStringIncludes(html, "编队详情")
+    assertStringIncludes(html, "一致性")
+    assertStringIncludes(html, "统计明细")
+    assertStringIncludes(html, "总伤一致")
     assertStringIncludes(html, "逐技能")
-    assertStringIncludes(html, "Buff 提取列表")
-    assertStringIncludes(html, "entry-buff-table")
-    assert(html.includes('href="#buff-1"'), "转换映射应能跳到 Buff 提取列表")
-    assert(html.includes('href="#entry-1"'), "Buff 列表应能跳到伤害条目")
+    // 总伤对比数值确实出现在报告里
+    assertStringIncludes(html, engine.total.wuwa.toFixed(2))
+    assertStringIncludes(html, engine.total.coconut.toFixed(2))
+    // 三张卡片各带一个角色的取色作用域
+    assert((html.match(/data-palette=/g) ?? []).length >= 3)
+    // 新设计不含下载链接
+    assert(!html.includes("/download"), "报告页不应有下载链接")
 })
 
 Deno.test("转换报告：逐条目 Buff 与乘区汇总", () => {

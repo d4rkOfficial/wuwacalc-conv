@@ -15,6 +15,12 @@ import {
     SHARE_DOWNLOAD_PATTERN,
 } from "./convert-project-download.ts"
 import { handleListProjects } from "./convert-project-list.ts"
+import { handleV2ListProjects } from "./convert-v2-list.ts"
+import {
+    handleV2DownloadProject,
+    V2_SHARE_DOWNLOAD_PATTERN,
+} from "./convert-v2-download.ts"
+import { handleV2Report, V2_REPORT_PATTERN } from "./convert-v2-report.ts"
 import {
     handleProjectReport,
     REPORT_HTML_PATTERN,
@@ -70,6 +76,25 @@ export default {
 
         if (url.pathname === "/api/public/projects") {
             return await handleListProjects(url, env)
+        }
+        // v2 鸣算屋：独立目录 + 官方工程适配（放在 v1 /share/{code} 之前）
+        if (url.pathname === "/api/v2/projects") {
+            return await handleV2ListProjects(url, env)
+        }
+        const v2Report = V2_REPORT_PATTERN.exec(url.pathname)
+        if (v2Report) {
+            return await handleV2Report(
+                decodeURIComponent(v2Report[1]),
+                env,
+            )
+        }
+        const v2Share = V2_SHARE_DOWNLOAD_PATTERN.exec(url.pathname)
+        if (v2Share) {
+            return await handleV2DownloadProject(
+                decodeURIComponent(v2Share[1]),
+                env,
+                url.origin,
+            )
         }
 
         const reportHtml = REPORT_HTML_PATTERN.exec(url.pathname)

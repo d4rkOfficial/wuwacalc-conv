@@ -20,6 +20,8 @@ export const DETAIL_TIMEOUT_MS = 90_000
 
 export type Bindings = Env & {
     WUWACALC_API_BASE?: string
+    /** v2 站点基址（wuwacalc.cn/v2）；本地联调可指向镜像 */
+    WUWACALC_V2_BASE?: string
     /** 线上 fast-calc 地址；本地联调可指向 dev server */
     TOOLBOX_FAST_CALC_URL?: string
 }

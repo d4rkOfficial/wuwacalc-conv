@@ -13,9 +13,13 @@
  */
 
 import type { CoconutProjectFile } from "./convert-project/types.ts"
+import type { WuwaV2ProjectFile } from "./wuwacalc-v2-types.ts"
+
+/** v1（四阶段转换）与 v2（官方工程适配）两种工程信封都能进缓存 */
+export type AnyProjectFile = CoconutProjectFile | WuwaV2ProjectFile
 
 export interface CachedProject {
-    file: CoconutProjectFile
+    file: AnyProjectFile
     title: string
     /** 转换完成时刻（毫秒），用来判断新鲜度 */
     convertedAt: number
