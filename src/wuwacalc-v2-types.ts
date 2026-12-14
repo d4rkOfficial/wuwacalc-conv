@@ -83,7 +83,7 @@ export interface WuwaV2RefLine {
     seconds?: number
 }
 
-/** v2 工程的一条操作块（v7 中官方工程通常为空，本转换器会补全） */
+/** v2 工程的一条操作块（官方工程通常为空；本转换器不生成，并在导入时清空） */
 export interface WuwaV2OpBlock {
     id: string
     trackIndex: number
@@ -102,6 +102,8 @@ export interface WuwaV2SkillHit {
     element: string
     character: string
     hits?: number
+    /** 官方工程里的上游伤害类型短名（`普攻` / `重击` / …），旧拉表才是权威 */
+    damageType?: string
     damageTypes?: string[]
 }
 

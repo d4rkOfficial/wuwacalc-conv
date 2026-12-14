@@ -22,6 +22,8 @@ export type Bindings = Env & {
     WUWACALC_API_BASE?: string
     /** v2 站点基址（wuwacalc.cn/v2）；本地联调可指向镜像 */
     WUWACALC_V2_BASE?: string
+    /** 工坊 API 基址（伤害类型兜底用）；默认 `https://wuwa-afyg-share.200503.xyz` */
+    WORKSHOP_API_BASE?: string
     /** 线上 fast-calc 地址；本地联调可指向 dev server */
     TOOLBOX_FAST_CALC_URL?: string
 }

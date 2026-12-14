@@ -34,10 +34,10 @@ import {
 } from "./types.ts"
 
 import {
-    COORD_ATTACK_KEYWORDS,
-    DAMAGE_TYPE_LABELS,
-    NAME_PREFIX_TYPES,
-} from "./data/game.ts"
+    damageTypeLabelOf,
+    inferDamageTypesFromUpstream,
+    resolveDamageTypesForHit,
+} from "./data/damage-types.ts"
 import {
     CONDITIONAL_ZONES,
     DEFENSE_ZONE_KEYS,
@@ -45,62 +45,17 @@ import {
     ZONE_MAP,
 } from "./data/zones.ts"
 
-/** 上游 `damageType` 对应的工具箱伤害类型全名；没给或认不出来时返回 `null` */
-const upstreamDamageType = (entry: CoconutDamageEntry): string | null =>
-    DAMAGE_TYPE_LABELS[optionalString(entry.damageType) ?? ""] ?? null
-
-const alsoDamageTypesOf = (entry: CoconutDamageEntry): string[] => {
-    const types: string[] = []
-    const names = [
-        entry.hitName,
-        entry.displayName,
-        ...(entry.skillNames ?? []),
-    ]
-        .filter(Boolean)
-        .join(" ")
-    if (
-        names &&
-        COORD_ATTACK_KEYWORDS.some((keyword) => names.includes(keyword))
-    ) {
-        types.push("协同攻击伤害")
-    }
-    // 上游 `alsoAsEffect`（如卡提希娅的普攻同时视为风蚀）是**第二伤害类型**：
-    // 椰果的条件内部是「或」，所以同一条目可以同时挂「普攻伤害」和「效应伤害」，
-    // 效应专属 Buff 不会再漏掉这条直伤。
-    if (optionalString(entry.alsoAsEffect)) types.push("效应伤害")
-    return [...new Set(types)]
-}
-
 export const inferEntryDamageTypes = (entry: CoconutDamageEntry): string[] => {
-    const also = alsoDamageTypesOf(entry)
-    const upstream = upstreamDamageType(entry)
-    if (upstream) return [upstream, ...also.filter((type) => type !== upstream)]
     if (entry.isEffect) return ["效应伤害"]
-    const withAlso = (types: string[]) => [
-        ...types,
-        ...also.filter((type) => !types.includes(type)),
-    ]
-    for (const [prefix, type] of NAME_PREFIX_TYPES) {
-        if (entry.hitName.includes(prefix)) return withAlso([type])
-    }
-    switch (entry.skillType) {
-        case "常态攻击":
-            return withAlso(
-                entry.hitName.includes("重击") ? ["重击伤害"] : ["普攻伤害"],
-            )
-        case "共鸣技能":
-            return withAlso(["共鸣技能伤害"])
-        case "共鸣解放":
-            return withAlso(["共鸣解放伤害"])
-        case "声骸技能":
-            return withAlso(["声骸技能伤害"])
-        case "变奏技能":
-            return withAlso(["变奏技能伤害"])
-        case "延奏技能":
-            return withAlso(["延奏技能伤害"])
-        default:
-            return withAlso(["其它类型伤害"])
-    }
+    const types = inferDamageTypesFromUpstream({
+        damageType: entry.damageType,
+        hitName: entry.hitName,
+        names: [entry.displayName, ...(entry.skillNames ?? [])],
+        alsoAsEffect: entry.alsoAsEffect,
+        skillType: entry.skillType,
+    })
+    // 推不出类型时保留「其它」的口径，供拉表绑定判定使用（写盘时不会落这条）
+    return types.length ? types : ["其它类型伤害"]
 }
 
 // ── 上游结构（仅本模块用到） ──────────────────────────────────────────────────
@@ -233,7 +188,7 @@ const conditionOf = (
         return element ? { elements: [element] } : undefined
     }
     // 伤害类型条件必须写成全名（`普攻伤害`），否则工具箱永远匹配不上
-    const label = DAMAGE_TYPE_LABELS[optionalString(effect.damageType) ?? ""]
+    const label = damageTypeLabelOf(effect.damageType)
     return label ? { damageTypes: [label] } : undefined
 }
 
@@ -1142,23 +1097,24 @@ export const convertCalculationPhase = (
         }
     }
 
-    // 伤害类型：**上游给了就显式落下来**。工具箱的 `resolveDamageTypes()` 是先看这张表、
-    // 再看自己推断，而它推断不出鸣算屋的技能名；不写就等于把上游的类型信息丢掉，
-    // 拉表页的类型列会空/错，带类型条件的乘区也跟着失效。
-    // 上游没给类型的条目**不写**：留给工具箱按规则 1~4 自己推断（含依赖角色文案的规则 2），
-    // 我们硬写一个「其它类型伤害」反而会把它挡掉。
+    // 伤害类型：**上游给了就显式落下来**，而且两处都要写：
+    // 1. 旧拉表 `damageEntryDamageTypes`：v10 及更早的工具箱按它查；
+    // 2. 排轴 `skillHits[].damageTypes`：v11 起 `resolveDamageTypes()` 的第一优先来源，
+    //    旧拉表在 v10→v11 迁移里被整表丢弃 —— 只写 1 不写 2，导入最新版工具箱后
+    //    整轴都会归「其它类型伤害」（工具箱不再按技能名推断）。
+    // 取值顺序：上游 `damageType` → 命中名 / 技能类型推导；还推不出时由下载侧查工坊 info
+    // 后回填（`index.ts` 的 `applyDamageTypeFallbacks`）。
     const damageEntryDamageTypes: Record<string, string[]> = {}
     for (const entry of entries) {
-        const type = upstreamDamageType(entry)
-        const also = alsoDamageTypesOf(entry)
-        if (type) {
-            damageEntryDamageTypes[entry.id] = [
-                type,
-                ...also.filter((item) => item !== type),
-            ]
-        } else if (also.length) {
-            damageEntryDamageTypes[entry.id] = also
-        }
+        const types = resolveDamageTypesForHit({
+            damageType: entry.damageType,
+            hitName: entry.hitName,
+            names: [entry.displayName, ...(entry.skillNames ?? [])],
+            alsoAsEffect: entry.alsoAsEffect,
+            skillType: entry.skillType,
+            character: entry.character,
+        })
+        if (types.length) damageEntryDamageTypes[entry.id] = types
     }
 
     if (

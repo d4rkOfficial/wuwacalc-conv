@@ -6,10 +6,11 @@
   `/api/public-schemes`，响应体按工坊「工程广场」的字段口径转换。
 - **v1 下载接口**：`/share/{code}/download`
   取 v1 方案详情，把**队伍配置、排轴、拉表、词条/环境配置**四个阶段分别转换后合成椰果工程文件（`{ version, exportedAt, project }`），当附件下载。产物保持 `version=4`，由最新版工具箱导入时自动迁移到 v11。
+  伤害类型同时写进排轴的 `skillHits[].damageTypes` 与旧拉表的 `damageEntryDamageTypes`：v11 导入时会丢弃旧表，只写旧表会让整轴归「其它类型伤害」。取值顺序是上游 `damageType` → 命中名 / 技能类型推导 → 工坊 info（`/api/game/info/character`，仅在前两步都推不出时才请求）。
 - **v2 列表接口**：`/api/v2/projects`
   读 v2 官方目录 `/v2/api/library/catalog.json`，把每个 tier 展开成一张卡。
 - **v2 下载接口**：`/share/v2/{code}__{tier}/download`
-  取 v2 官方工程（`project.json`，本身即椰果 v7 格式）与 seed，保持信封版本，并把带时序的参考线中**能反查按键的部分转成操作块**（伤害条目 identity 不变，总伤不受影响）。
+  取 v2 官方工程（`project.json`，本身即椰果 v7 格式）与 seed，保持信封版本，排轴全部保留参考线（不生成操作块）；官方工程只把伤害类型写在旧拉表里，下载时按条目 id 回填到 `skillHits[].damageTypes`（seed 兜底），拿不到类型的命中先按鸣算屋数据推导、仍推不出才查工坊 info，否则导入 v11 后同样归「其它」。
 - **主页**：`GET /`
   服务端渲染的双广场展示页：上半 `v1 鸣算屋`、下半 `v2 鸣算屋`，作者标注为 `v1@作者` / `v2@作者`，无前端框架、无使用方法截图。
   从 [wuwa-afyg-share](https://wuwa-afyg-share.200503.xyz) 拉取的角色立绘**叠底到整页背景**：左下 v1 一号位主 C、右下 v2 一号位主 C，大标题与按钮渐变取这两个角色的主题色；每张卡片的装饰色取该队伍全队渐变（一号位主色、其余辅色）。
@@ -30,7 +31,7 @@
 | `GET` | `/share/{code}/download`              | 下载 v1 转换后的椰果工程文件                                          |
 | `GET` | `/share/{code}`                       | v1 人类可读的转换报告（HTML，报告头 + 编队详情 / 一致性 / 统计明细三卡片） |
 | `GET` | `/api/v2/projects`                    | v2 工坊列表口径：`page` / `perPage` / `q`                              |
-| `GET` | `/share/v2/{code}__{tier}/download`   | 下载 v2 适配后的椰果工程（时序排轴 ref→op 操作块）                    |
+| `GET` | `/share/v2/{code}__{tier}/download`   | 下载 v2 适配后的椰果工程（排轴全部参考线）                             |
 | `GET` | `/share/v2/{code}__{tier}`            | v2 转换验收报告：服务端椰果引擎实算总伤 vs 官方目录 total（HTML）     |
 
 两个报告页共用同一个渲染器（`src/report-view.ts`），视觉与结构完全一致：
@@ -83,10 +84,10 @@ v1 字段级映射规则（乘区对照、`ratio` 与伤害条目 id、轮次与
 [`docs/convert-phase-mapping.md`](docs/convert-phase-mapping.md)。
 
 v2 与 v1 的工程结构不同：v2 官方 `project.json` 本身就是椰果格式（`version=7`），
-因此无需重跑四阶段转换，只做信封适配 + 排轴增强。v2 的时间线带时序，部分参考线可按
-伤害条目的技能类型反查按键（`MouseLeft`/`E`/`R`/`Q`/`F`/`SpaceBar` 等），转换为操作块；
-其余保留为参考线。伤害条目 id 由「块 id + 技能类型 + 命中名 + 基础类型」派生，与来源
-类型无关，因此 ref→op 不改变总伤与 Buff 绑定。验收报告页（`/share/v2/...`）会在服务端
+因此无需重跑四阶段转换，只做信封适配 + 伤害类型回填。v2 的时间线**全部保留参考线**：
+官方工程里即使带了操作块也会清空，原 `op` 块按 `pos` 回绑同位置参考线（无同位置则取最近）。
+伤害条目 id 由「块 id + 技能类型 + 命中名 + 基础类型」派生，与来源类型无关，
+因此回绑不改变总伤与 Buff 绑定。验收报告页（`/share/v2/...`）会在服务端
 用椰果引擎实算总伤并与官方目录 `total` 逐位对比。
 
 **计算引擎与差分验收**见 [`engines/README.md`](engines/README.md)：

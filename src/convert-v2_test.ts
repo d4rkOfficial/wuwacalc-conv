@@ -1,5 +1,8 @@
 /// <reference lib="deno.ns" />
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict"
+
+const assertEquals = (actual: unknown, expected: unknown, message?: string) =>
+    deepStrictEqual(actual, expected, message)
 import {
     convertV2CatalogToProjectList,
     filterV2Catalog,
@@ -7,9 +10,12 @@ import {
     resolveV2Scheme,
 } from "./convert-v2-list.ts"
 import {
+    collapseOpBlocksToRefLines,
     convertV2Project,
-    enhanceTimelineWithOpBlocks,
+    fillInferredDamageTypes,
+    injectDamageTypes,
 } from "./convert-v2-project.ts"
+import { workshopDamageTypeKey } from "./convert-project/data/damage-types.ts"
 import { gameDataOf } from "./convert-v2-report.ts"
 import type { WuwaV2Catalog, WuwaV2TimelineData } from "./wuwacalc-v2-types.ts"
 
@@ -74,7 +80,7 @@ Deno.test("v2 代表档：取配置最高档，供合成工程定位", () => {
     strictEqual(resolveV2Scheme(catalog, "不存在"), null)
 })
 
-// ── 排轴转操作块 ──────────────────────────────────────────────────────────────
+// ── 排轴：全部回参考线 ────────────────────────────────────────────────────────
 
 const timeline: WuwaV2TimelineData = {
     refLines: [
@@ -96,60 +102,244 @@ const timeline: WuwaV2TimelineData = {
     ],
 }
 
-Deno.test("v2 排轴：ref 伤害块转成 op 操作块，按键反查正确", () => {
-    const out = enhanceTimelineWithOpBlocks(timeline)
-    strictEqual(out.opBlocks.length, 3)
-    strictEqual(out.damageBlocks.every((b) => b.sourceType === "op"), true)
-    const byId = Object.fromEntries(out.damageBlocks.map((b) => [b.id, b]))
-    const opById = Object.fromEntries(out.opBlocks.map((o) => [o.id, o]))
-    // 普攻 → MouseLeft
-    strictEqual(opById[byId.d0.sourceId].key, "MouseLeft")
-    // 共鸣技能 → E
-    strictEqual(opById[byId.d1.sourceId].key, "E")
-    // 名字带重击的常态攻击 → MouseLeftHold
-    strictEqual(opById[byId.d2.sourceId].key, "MouseLeftHold")
-})
-
-Deno.test("v2 排轴：数据一致性 —— 伤害条目 identity 不变", () => {
-    const out = enhanceTimelineWithOpBlocks(timeline)
-    // 条目 id 由 block.id + skillType + hitName + baseType 派生，与 sourceId/sourceType 无关
-    for (let i = 0; i < timeline.damageBlocks.length; i++) {
-        const before = timeline.damageBlocks[i]
-        const after = out.damageBlocks[i]
-        strictEqual(after.id, before.id, "块 id 不变")
-        deepStrictEqual(after.skillHits, before.skillHits, "命中数据不变")
-        deepStrictEqual(after.nonDirectEntries, before.nonDirectEntries, "非直伤不变")
-    }
-    // 参考线全部保留（时间分段不丢）
+Deno.test("v2 排轴：不生成操作块，伤害块全部锚定参考线", () => {
+    const out = collapseOpBlocksToRefLines(timeline)
+    deepStrictEqual(out.opBlocks, [])
+    strictEqual(out.damageBlocks.every((b) => b.sourceType === "ref"), true)
+    deepStrictEqual(
+        out.damageBlocks.map((b) => b.sourceId),
+        ["r0", "r1", "r1"],
+    )
+    // 数据不变
+    deepStrictEqual(out.damageBlocks.map((b) => b.id), ["d0", "d1", "d2"])
     deepStrictEqual(out.refLines, timeline.refLines)
 })
 
-Deno.test("v2 排轴：幂等（已是 op 的块不重复建）", () => {
-    const once = enhanceTimelineWithOpBlocks(timeline)
-    const twice = enhanceTimelineWithOpBlocks(once)
-    strictEqual(twice.opBlocks.length, once.opBlocks.length)
-    deepStrictEqual(twice.opBlocks, once.opBlocks)
+Deno.test("v2 排轴：官方自带的 op 块回绑参考线，条目 identity 不变", () => {
+    const withOps: WuwaV2TimelineData = {
+        refLines: [{ id: "r0", pos: 0 }, { id: "r1", pos: 120 }],
+        opBlocks: [
+            { id: "op1", trackIndex: 0, pos: 120, key: "E", desc: "旧块" },
+            { id: "op2", trackIndex: 1, pos: -50, key: "R", desc: "旧块" },
+        ],
+        damageBlocks: [
+            { ...timeline.damageBlocks[0], sourceType: "op", sourceId: "op1" },
+            { ...timeline.damageBlocks[1], sourceType: "op", sourceId: "op2" },
+        ],
+    }
+    const out = collapseOpBlocksToRefLines(withOps)
+    deepStrictEqual(out.opBlocks, [])
+    // 同 pos 优先
+    strictEqual(out.damageBlocks[0].sourceType, "ref")
+    strictEqual(out.damageBlocks[0].sourceId, "r1")
+    // 没有同 pos 取最近
+    strictEqual(out.damageBlocks[1].sourceId, "r0")
+    deepStrictEqual(
+        out.damageBlocks.map((b) => b.id),
+        ["d0", "d1"],
+    )
+    deepStrictEqual(
+        out.damageBlocks[0].skillHits,
+        withOps.damageBlocks[0].skillHits,
+    )
 })
 
-Deno.test("v2 排轴：同 pos 同按键去重成一条操作块", () => {
-    const dup: WuwaV2TimelineData = {
+Deno.test("v2 排轴：完全没有参考线时补一条，块仍可锚定", () => {
+    const alone: WuwaV2TimelineData = {
+        refLines: [],
+        opBlocks: [{ id: "op", trackIndex: 0, pos: 240, key: "Q", desc: "" }],
+        damageBlocks: [{
+            id: "d0",
+            trackIndex: 3,
+            sourceType: "op",
+            sourceId: "op",
+            skillHits: [],
+            nonDirectEntries: [],
+        }],
+    }
+    const out = collapseOpBlocksToRefLines(alone)
+    strictEqual(out.refLines.length, 1)
+    strictEqual(out.damageBlocks[0].sourceId, out.refLines[0].id)
+})
+
+// ── 伤害类型回填 ──────────────────────────────────────────────────────────────
+
+Deno.test("v2 伤害类型：旧拉表按条目 id 回填到命中（v11 迁移后才不丢）", () => {
+    const tl: WuwaV2TimelineData = {
         refLines: [{ id: "r0", name: "", pos: 0 }],
         opBlocks: [],
         damageBlocks: [
-          { id: "d0", trackIndex: 3, sourceType: "ref", sourceId: "r0",
-            skillHits: [{ hitName: "普攻一", skillType: "常态攻击", ratio: "1%", element: "", character: "心" }], nonDirectEntries: [] },
-          { id: "d1", trackIndex: 3, sourceType: "ref", sourceId: "r0",
-            skillHits: [{ hitName: "普攻二", skillType: "常态攻击", ratio: "1%", element: "", character: "心" }], nonDirectEntries: [] },
+            {
+                id: "d2",
+                trackIndex: 3,
+                sourceType: "ref",
+                sourceId: "r0",
+                skillHits: [{
+                    hitName: "普攻·应世相第一段",
+                    skillType: "常态攻击",
+                    ratio: "69.6%",
+                    element: "导电",
+                    character: "心",
+                }],
+                nonDirectEntries: [],
+            },
+            {
+                id: "d3",
+                trackIndex: 3,
+                sourceType: "ref",
+                sourceId: "r0",
+                skillHits: [{
+                    hitName: "生命招式",
+                    skillType: "常态攻击",
+                    ratio: "15.85%生命",
+                    element: "",
+                    character: "心",
+                }],
+                nonDirectEntries: [],
+            },
+            {
+                id: "d4",
+                trackIndex: 3,
+                sourceType: "ref",
+                sourceId: "r0",
+                skillHits: [{
+                    hitName: "无类型招式",
+                    skillType: "常态攻击",
+                    ratio: "1%",
+                    element: "",
+                    character: "心",
+                }],
+                nonDirectEntries: [],
+            },
         ],
     }
-    const out = enhanceTimelineWithOpBlocks(dup)
-    strictEqual(out.opBlocks.length, 1)
-    strictEqual(out.damageBlocks[0].sourceId, out.damageBlocks[1].sourceId)
+    const out = injectDamageTypes(tl, {
+        "d2-常态攻击|普攻·应世相第一段#攻击": ["普攻伤害"],
+        "d3-常态攻击|生命招式#生命": ["重击伤害"],
+    })
+    assertEquals(out.damageBlocks[0].skillHits[0].damageTypes, ["普攻伤害"])
+    // 生命 / 防御缩放条目的 id 带后缀，必须按 ratio 推出的 baseType 查
+    assertEquals(out.damageBlocks[1].skillHits[0].damageTypes, ["重击伤害"])
+    // 查不到的保持原样（留给工坊 info）
+    assertEquals(out.damageBlocks[2].skillHits[0].damageTypes, undefined)
+    // 没有任何类型表时不改对象
+    assertEquals(injectDamageTypes(tl, {}), tl)
+})
+
+Deno.test("v2 工程适配：类型写进命中，主表缺失时用 seed 兜底", () => {
+    const file = {
+        version: 7,
+        exportedAt: 1,
+        project: {
+            id: "MC-AAAAAA",
+            name: "方案 A",
+            createdAt: 1,
+            version: 7,
+            team: [],
+            buffs: [],
+            phases: {
+                team: { locked: true, data: null },
+                timeline: { locked: true, data: timeline },
+                calculation: {
+                    locked: true,
+                    data: {
+                        damageEntryBuffSetIds: {},
+                        damageEntryDamageTypes: {
+                            "d0-常态攻击|普攻一段#攻击": ["普攻伤害"],
+                            "d1-共鸣技能|共鸣技能#攻击": ["共鸣技能伤害"],
+                        },
+                    },
+                },
+                config: { locked: true, data: null },
+            },
+        },
+    }
+    const result = convertV2Project(file as never, {
+        projectId: "MC-AAAAAA__base",
+        // seed（inputs.json）与官方工程同一份表，主表缺失时兜底
+        fallbackDamageTypes: {
+            "d2-常态攻击|重击·雷山#攻击": ["重击伤害"],
+        },
+    })
+    const hits = result.file.project.phases.timeline.data!
+        .damageBlocks.flatMap((block) => block.skillHits)
+    const typesOf = (hitName: string) =>
+        hits.find((hit) => hit.hitName === hitName)?.damageTypes
+    assertEquals(typesOf("普攻一段"), ["普攻伤害"])
+    assertEquals(typesOf("共鸣技能"), ["共鸣技能伤害"])
+    assertEquals(typesOf("重击·雷山"), ["重击伤害"])
+    strictEqual(result.stats.damageTypeHits, 3)
+})
+
+Deno.test("v2 伤害类型：鸣算屋推不出时查工坊 info 兜底", () => {
+    const tl: WuwaV2TimelineData = {
+        refLines: [{ id: "r0", pos: 0 }],
+        opBlocks: [],
+        damageBlocks: [{
+            id: "d0",
+            trackIndex: 3,
+            sourceType: "ref",
+            sourceId: "r0",
+            skillHits: [{
+                hitName: "未知招式",
+                skillType: "神秘类型",
+                ratio: "1%",
+                element: "",
+                character: "甲",
+            }],
+            nonDirectEntries: [],
+        }],
+    }
+    // 没有工坊表：保持未写，交给工具箱按条目类别判定
+    strictEqual(
+        fillInferredDamageTypes(tl).damageBlocks[0].skillHits[0].damageTypes,
+        undefined,
+    )
+    const out = fillInferredDamageTypes(tl, {
+        "甲": {
+            [workshopDamageTypeKey("神秘类型", "未知招式")]: ["普攻伤害"],
+        },
+    })
+    deepStrictEqual(
+        out.damageBlocks[0].skillHits[0].damageTypes,
+        ["普攻伤害"],
+    )
+})
+
+Deno.test("v2 伤害类型：技能类型能推时不查工坊表（共鸣回路）", () => {
+    const tl: WuwaV2TimelineData = {
+        refLines: [{ id: "r0", pos: 0 }],
+        opBlocks: [],
+        damageBlocks: [{
+            id: "d0",
+            trackIndex: 3,
+            sourceType: "ref",
+            sourceId: "r0",
+            skillHits: [{
+                hitName: "应世相·镇红尘",
+                skillType: "共鸣回路",
+                ratio: "1%",
+                element: "",
+                character: "甲",
+            }],
+            nonDirectEntries: [],
+        }],
+    }
+    // 工坊表里写成重击也不采纳：鸣算屋侧先推 → 共鸣技能伤害
+    const out = fillInferredDamageTypes(tl, {
+        "甲": {
+            [workshopDamageTypeKey("共鸣回路", "应世相·镇红尘")]: ["重击伤害"],
+        },
+    })
+    deepStrictEqual(
+        out.damageBlocks[0].skillHits[0].damageTypes,
+        ["共鸣技能伤害"],
+    )
 })
 
 // ── 工程适配 ──────────────────────────────────────────────────────────────────
 
-Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线增强", () => {
+Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线全部回参考线", () => {
     const file = {
         version: 7,
         exportedAt: 123,
@@ -179,8 +369,13 @@ Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线增强", 
     strictEqual(result.file.version, 7, "信封版本不被改写")
     strictEqual(result.file.project.id, "MC-AAAAAA__base")
     strictEqual(result.file.project.name, "方案 A")
-    ok(result.stats.opBlocks > 0)
-    strictEqual(result.stats.convertedToOp, 3)
+    const outTimeline = result.file.project.phases.timeline.data!
+    deepStrictEqual(outTimeline.opBlocks, [])
+    strictEqual(result.stats.damageBlocks, 3)
+    strictEqual(
+        outTimeline.damageBlocks.every((block) => block.sourceType === "ref"),
+        true,
+    )
     strictEqual(result.stats.entries, 1)
     // 条件 buff：rules 派生出引擎认的 condition，同时保留 rules 给最新版工具箱
     const buff = (result.file.project.phases.calculation.data as any).buffSets[0]

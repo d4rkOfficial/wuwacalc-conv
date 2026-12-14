@@ -20,7 +20,11 @@ import { clamp, optionalString, toEpochMillis } from "../utils.ts"
 import { convertCalculationPhase } from "./calculation.ts"
 import { convertConfigPhase } from "./config.ts"
 import { convertTeamPhase } from "./team.ts"
-import { convertTimelinePhase } from "./timeline.ts"
+import { convertTimelinePhase, ratioBaseTypes } from "./timeline.ts"
+import {
+    resolveDamageTypesForHit,
+    type WorkshopDamageTypeTable,
+} from "./data/damage-types.ts"
 import { EMPTY_TABLES, type ProjectTables } from "./tables.ts"
 import {
     COCONUT_PROJECT_FILE_VERSION,
@@ -60,6 +64,8 @@ export interface ConvertProjectOptions {
     projectId?: string
     /** 指定链阶档位；缺省下载「全队 0+1」 */
     configVariant?: ConvertProjectConfigVariant | null
+    /** 工坊 info 的逐行伤害类型；鸣算屋数据推不出来时兜底 */
+    workshopDamageTypes?: WorkshopDamageTypeTable
 }
 
 /** 解析 `0+1` 形式的站位配置（共鸣链 + 武器精炼） */
@@ -163,12 +169,58 @@ export const convertWuwaCalcProjectParts = (
     return { payload, team, timeline, calculation, config }
 }
 
+/**
+ * 给还缺伤害类型的条目 / 命中补类型：鸣算屋侧推导 → 工坊 info。
+ *
+ * 排轴阶段已经按「上游 `damageType` → 命中名 / 技能类型」写过一轮；这里只处理
+ * 仍然推不出来的（技能类型未知等），并同步旧拉表与 `skillHits[].damageTypes`。
+ */
+export const applyDamageTypeFallbacks = (
+    parts: ConvertedProjectParts,
+    workshop?: WorkshopDamageTypeTable,
+): void => {
+    const map = parts.calculation.phase.data?.damageEntryDamageTypes
+    if (!map) return
+    for (const entry of parts.timeline.entries) {
+        if (map[entry.id]?.length) continue
+        const types = resolveDamageTypesForHit({
+            damageType: entry.damageType,
+            hitName: entry.hitName,
+            names: [entry.displayName, ...(entry.skillNames ?? [])],
+            alsoAsEffect: entry.alsoAsEffect,
+            skillType: entry.skillType,
+            character: entry.character,
+        }, workshop)
+        if (types.length) map[entry.id] = types
+    }
+    // 命中侧：按条目 id 取并集（`（额外）` / 多 baseType 条目都覆盖）
+    for (const block of parts.timeline.phase.data?.damageBlocks ?? []) {
+        for (const hit of block.skillHits) {
+            if (hit.damageTypes?.length) continue
+            const { pct, hasFlat } = ratioBaseTypes(hit.ratio)
+            const ids = [...pct, ...(hasFlat ? ["固定"] : [])].map((baseType) =>
+                `${block.id}-${hit.skillType}|${hit.hitName}#${baseType}`
+            )
+            const types = [...new Set(ids.flatMap((id) => map[id] ?? []))]
+            if (types.length) hit.damageTypes = types
+        }
+    }
+}
+
+/** 排轴里是否还有没拿到伤害类型的命中（用于决定要不要查工坊 info） */
+export const hasUntypedHits = (parts: ConvertedProjectParts): boolean =>
+    (parts.timeline.phase.data?.damageBlocks ?? []).some((block) =>
+        block.skillHits.some((hit) => !hit.damageTypes?.length)
+    )
+
 /** 把已经转换好的四个阶段组装成椰果工程文件（报告端复用，避免重复转换）。 */
 export const buildCoconutProjectFile = (
     parts: ConvertedProjectParts,
     detail: ConvertProjectInput,
     options: ConvertProjectOptions = {},
 ): CoconutProjectFile => {
+    // 类型缺口的最后一道补写（工坊 info 传进来时才会生效）
+    applyDamageTypeFallbacks(parts, options.workshopDamageTypes)
     const { team, timeline, calculation, config } = parts
 
     return {

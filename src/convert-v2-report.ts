@@ -88,7 +88,6 @@ const render = (input: {
     rel: number
     entries: number
     refLines: number
-    opBlocks: number
     damageBlocks: number
     buffs: number
     ok: boolean
@@ -114,8 +113,8 @@ const render = (input: {
         },
         {
             label: "操作块",
-            value: `${input.opBlocks} 个`,
-            note: "按键反查 · 不改伤害",
+            value: `${input.damageBlocks} 个`,
+            note: "时序块 · 全部锚定参考线",
         },
     ]
 
@@ -207,7 +206,6 @@ export const handleV2Report = async (
         rel,
         entries,
         refLines: converted.stats.refLines,
-        opBlocks: converted.stats.opBlocks,
         damageBlocks: converted.stats.damageBlocks,
         buffs: converted.stats.buffs,
         ok,

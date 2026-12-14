@@ -9,19 +9,18 @@
  * 总伤与 v2 官方目录里的 `total` **逐位一致**（MC-23GLXE：1,844,682 / 1,844,682）。
  * 所以 v2 不需要重跑 v1 那套四阶段转换 —— 数据天然一致。
  *
- * ## 排轴：ref → 操作块（opBlocks）
+ * ## 排轴：全部回到参考线
  *
- * v1 的轴没有按键信息，只能全转参考线（见 docs/convert-phase-mapping.md §2.3）。
- * v2 的每个伤害块都带 `skillHits[].skillType` 和 `hitName`，可以**反查按键**
- * （普攻 → MouseLeft、重击 → MouseLeftHold、共鸣技能 → E、共鸣解放 → R、声骸 → Q、
- * 谐度破坏 → F、闪避 → MouseRight、变奏/延奏 → SpaceBar），从而在时间线上生成操作块，
- * 而不是把每个技能都做成光秃秃的参考线。
+ * 早先的版本会按 `skillHits[0]` 反查按键、把伤害块挂到 opBlocks 上；但当前工具箱的
+ * 操作块轨道是「角色轨」，按键反查会整片落错轨或落在不存在的轨道上（详见问题报告）。
+ * 现在**不再生成任何操作块**：
+ *
+ * - 官方工程自带的 `opBlocks` 一并清空；
+ * - 原本挂在 `op` 上的伤害块按 `pos` 回绑同位置的参考线（没有同 pos 就取最近一条）。
  *
  * **数据一致性保证**：伤害条目 id 由 `damageBlock.id + skillType + hitName + baseType`
  * 派生（见 engines/coconut/damage-entries.ts），与 `sourceType` / `sourceId` 无关。
- * 因此把 `damageBlock.sourceType` 从 `ref` 改成 `op`、`sourceId` 指向新操作块，
- * **不会改变任何伤害条目、Buff 绑定或总伤**；只让时间线多出可反查的手序。
- * 每条伤害块仍保留一条同 pos 的参考线作为锚点，两者共存不冲突。
+ * 因此从 `op` 回绑到 `ref` 不会改变任何伤害条目、Buff 绑定或总伤。
  */
 
 import { toEpochMillis } from "./utils.ts"
@@ -31,13 +30,16 @@ import {
     fetchV2Project,
 } from "./wuwacalc-v2.ts"
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
+import { fetchWorkshopDamageTypes } from "./workshop-damage-types.ts"
+import { ratioBaseTypes } from "./convert-project/timeline.ts"
+import {
+    resolveDamageTypesForHit,
+    type WorkshopDamageTypeTable,
+} from "./convert-project/data/damage-types.ts"
 import type {
-    WuwaV2DamageBlock,
-    WuwaV2OpBlock,
     WuwaV2Project,
     WuwaV2ProjectFile,
     WuwaV2RefLine,
-    WuwaV2SkillHit,
     WuwaV2TimelineData,
     WuwaV2TierRef,
 } from "./wuwacalc-v2-types.ts"
@@ -52,97 +54,137 @@ import type {
  * 强行改写版本号会跳过迁移链，反而破坏 buff 条件。故不覆写。
  */
 
-/** 技能类型 → 操作块按键（复刻工具箱 `BUTTON_KEY_LABELS` / `ORIGINAL_BUTTON_KEYS`） */
-const SKILL_TYPE_KEY: Record<string, string> = {
-    "共鸣技能": "E",
-    "共鸣解放": "R",
-    "声骸技能": "Q",
-    "谐度破坏": "F",
-    "变奏技能": "SpaceBar",
-    "延奏技能": "SpaceBar",
-    "共鸣回路": "MouseLeftHold",
-}
-
-/** 从 skillType + hitName 反查按键；普攻/重击细分靠招式名 */
-const keyOfHit = (hit: WuwaV2SkillHit): string => {
-    const type = String(hit.skillType ?? "")
-    if (SKILL_TYPE_KEY[type]) return SKILL_TYPE_KEY[type]
-    if (type === "常态攻击" || type === "普攻" || type === "重击") {
-        const name = String(hit.hitName ?? "")
-        return /重击|空中攻击|闪避反击/.test(name) ? "MouseLeftHold" : "MouseLeft"
+/**
+ * 把伤害块全部锚回参考线，并清空操作块。
+ *
+ * - `sourceType: 'op'` 的伤害块按 `pos` 找同位置参考线；没有同 pos 取最近一条；
+ *   连参考线都没有时补一条；
+ * - 其余块原样保留；
+ * - 所有块 id / 命中 / 非直伤数据不动（总伤与 Buff 绑定不受影响）。
+ */
+export const collapseOpBlocksToRefLines = (
+    tl: WuwaV2TimelineData,
+): WuwaV2TimelineData => {
+    const refLines: WuwaV2RefLine[] = [...(tl.refLines ?? [])]
+    const posOfOp = new Map(
+        (tl.opBlocks ?? []).map((op) => [op.id, op.pos]),
+    )
+    const refByPos = new Map<number, string>()
+    for (const ref of refLines) {
+        if (!refByPos.has(ref.pos)) refByPos.set(ref.pos, ref.id)
     }
-    if (type === "偏谐响应") return "F"
-    // 效应结算 / 其它没有明确按键：用锁定键占位，保证块仍在轨
-    return "MouseMiddle"
+    const refIdFor = (pos: number): string => {
+        const same = refByPos.get(pos)
+        if (same) return same
+        let nearest: WuwaV2RefLine | undefined
+        for (const ref of refLines) {
+            if (
+                !nearest ||
+                Math.abs(ref.pos - pos) < Math.abs(nearest.pos - pos)
+            ) {
+                nearest = ref
+            }
+        }
+        if (nearest) return nearest.id
+        const id = `r${refLines.length}`
+        refLines.push({ id, pos })
+        refByPos.set(pos, id)
+        return id
+    }
+    const damageBlocks = (tl.damageBlocks ?? []).map((db) => {
+        if (db.sourceType !== "op") return db
+        return {
+            ...db,
+            sourceType: "ref" as const,
+            sourceId: refIdFor(posOfOp.get(db.sourceId) ?? 0),
+        }
+    })
+    return { ...tl, refLines, opBlocks: [], damageBlocks }
 }
-
-/** 按键 → 轨道下标（工具箱原始 10 键分轨，见 ORIGINAL_BUTTON_KEYS） */
-const TRACK_OF_KEY: Record<string, number> = {
-    MouseLeft: 0,
-    MouseLeftHold: 0,
-    MouseRight: 1,
-    Q: 2,
-    E: 3,
-    R: 4,
-    F: 5,
-    SpaceBar: 6,
-    MouseMiddle: 7,
-}
-const trackOf = (key: string): number => TRACK_OF_KEY[key] ?? 7
-
-/** 操作块描述：用技能名，便于排轴页识别手序 */
-const descOfHit = (hit: WuwaV2SkillHit): string =>
-    String(hit.hitName ?? hit.skillType ?? "").slice(0, 40)
 
 /**
- * 把 timeline 的 ref 伤害块增强成「操作块 + 参考线」共存。
+ * 给还没有类型的命中补类型：鸣算屋侧推导 → 工坊 info。
  *
- * - 每个伤害块若尚未绑定操作块（sourceType !== 'op'），按它的**第一条** skillHit 反查按键，
- *   新建一条操作块（pos 取该伤害块锚定的参考线 pos），并把伤害块 sourceType 改成 'op'。
- * - 原参考线全部保留：它们仍承载轮次/结束标签与 `seconds`（分析时间分段用）。
- * - 幂等：已有 op 绑定或找不到 op 锚点的块跳过。
+ * 官方工程通常已由旧拉表回填（`injectDamageTypes`），这里只处理剩余缺口；
+ * 已有 `damageTypes` 的命中不覆盖。
  */
-export const enhanceTimelineWithOpBlocks = (tl: WuwaV2TimelineData): WuwaV2TimelineData => {
-    const refLines: WuwaV2RefLine[] = tl.refLines ?? []
-    const opBlocks: WuwaV2OpBlock[] = [...(tl.opBlocks ?? [])]
-    const posOfRef = new Map(refLines.map((r) => [r.id, r.pos]))
-
-    // 以 (key, pos) 去重：同一时刻同一按键只建一个操作块
-    const seen = new Set(opBlocks.map((o) => `${o.key}@${o.pos}`))
-
-    const damageBlocks: WuwaV2DamageBlock[] = (tl.damageBlocks ?? []).map((db) => {
-        if (db.sourceType === "op" && opBlocks.some((o) => o.id === db.sourceId)) {
-            return db
-        }
-        const hit = db.skillHits?.[0]
-        if (!hit) return db
-        const pos = posOfRef.get(db.sourceId) ?? 0
-        const key = keyOfHit(hit)
-        const dedupeKey = `${key}@${pos}`
-        let opId: string
-        if (seen.has(dedupeKey)) {
-            const existing = opBlocks.find((o) => `${o.key}@${o.pos}` === dedupeKey)
-            opId = existing!.id
-        } else {
-            opId = `op_${db.id}`
-            opBlocks.push({
-                id: opId,
-                trackIndex: trackOf(key),
-                pos,
-                key,
-                desc: descOfHit(hit),
-                intro: false,
-                switchback: false,
-            })
-            seen.add(dedupeKey)
-        }
-        return { ...db, sourceType: "op" as const, sourceId: opId }
+export const fillInferredDamageTypes = (
+    tl: WuwaV2TimelineData,
+    workshop?: WorkshopDamageTypeTable,
+): WuwaV2TimelineData => {
+    let changed = false
+    const damageBlocks = (tl.damageBlocks ?? []).map((db) => {
+        let hitsChanged = false
+        const skillHits = (db.skillHits ?? []).map((hit) => {
+            if (hit.damageTypes?.length) return hit
+            const types = resolveDamageTypesForHit(
+                {
+                    damageType: hit.damageType,
+                    hitName: hit.hitName,
+                    skillType: hit.skillType,
+                    character: hit.character,
+                },
+                workshop,
+            )
+            if (!types.length) return hit
+            hitsChanged = true
+            return { ...hit, damageTypes: types }
+        })
+        if (!hitsChanged) return db
+        changed = true
+        return { ...db, skillHits }
     })
+    return changed ? { ...tl, damageBlocks } : tl
+}
 
-    // 按 pos 排序操作块，工具箱渲染顺序稳定
-    opBlocks.sort((a, b) => a.pos - b.pos || a.trackIndex - b.trackIndex)
-
-    return { ...tl, refLines, opBlocks, damageBlocks }
+/**
+ * 把官方工程旧拉表里的伤害类型回填到排轴命中上。
+ *
+ * 官方 `project.json` 的伤害类型只存在旧拉表 `damageEntryDamageTypes`（按条目 id）里，
+ * 而工具箱 v10→v11 迁移会**整表丢弃**（「伤害类型改由工坊 info 提供」），改成看
+ * `skillHits[].damageTypes`、工坊 info，最后兜底「其它类型伤害」。回填这一步直接补在
+ * 导入后的第一优先来源上，导入最新版工具箱后类型才不会整轴丢失。
+ *
+ * 条目 id 口径：`${blockId}-${skillType}|${hitName}#${baseType}`，`baseType` 由 `ratio`
+ * 推出（`ratioBaseTypes()` 与工具箱 `buildDamageEntriesFromTimeline` 逐字符一致）。
+ * 同一条命中可能派生多个条目（多 baseType），类型取它们并集。
+ * 已有 `damageTypes` 的命中不覆盖；查不到类型的命中保持原样（留给工坊 info）。
+ */
+export const injectDamageTypes = (
+    tl: WuwaV2TimelineData,
+    damageTypes: Record<string, string[]> | undefined,
+    fallback?: Record<string, string[]> | undefined,
+): WuwaV2TimelineData => {
+    const hasMain = !!damageTypes && Object.keys(damageTypes).length > 0
+    const hasFallback = !!fallback && Object.keys(fallback).length > 0
+    if (!hasMain && !hasFallback) return tl
+    const lookup = (id: string): string[] =>
+        damageTypes?.[id] ?? fallback?.[id] ?? []
+    let changed = false
+    const damageBlocks = (tl.damageBlocks ?? []).map((db) => {
+        let hitsChanged = false
+        const skillHits = (db.skillHits ?? []).map((hit) => {
+            if (hit.damageTypes?.length) return hit
+            const { pct, hasFlat } = ratioBaseTypes(hit.ratio)
+            const baseTypes = [...pct, ...(hasFlat ? ["固定"] : [])]
+            const types = [
+                ...new Set(
+                    baseTypes.flatMap((baseType) =>
+                        lookup(
+                            `${db.id}-${hit.skillType}|${hit.hitName}#${baseType}`,
+                        )
+                    ),
+                ),
+            ]
+            if (!types.length) return hit
+            hitsChanged = true
+            return { ...hit, damageTypes: types }
+        })
+        if (!hitsChanged) return db
+        changed = true
+        return { ...db, skillHits }
+    })
+    return changed ? { ...tl, damageBlocks } : tl
 }
 
 /**
@@ -178,31 +220,56 @@ export interface V2ConvertResult {
     file: WuwaV2ProjectFile
     stats: {
         refLines: number
-        opBlocks: number
         damageBlocks: number
         entries: number
         buffs: number
-        convertedToOp: number
+        /** 有伤害类型的命中数（导入后不再是「其它类型伤害」的那些） */
+        damageTypeHits: number
     }
 }
 
 /**
- * 组装转换结果：拉官方工程（+seed 校验），增强时间线，回填元信息。
+ * 组装转换结果：拉官方工程（+seed 校验），回填伤害类型，排轴全部锚回参考线。
  */
 export const convertV2Project = (
     file: WuwaV2ProjectFile,
-    options: { projectId?: string; name?: string; exportedAt?: number } = {},
+    options: {
+        projectId?: string
+        name?: string
+        exportedAt?: number
+        /** `inputs.json` 的 `seed.damageTypes`；官方工程旧拉表缺失时兜底 */
+        fallbackDamageTypes?: Record<string, string[]>
+        /** 工坊 info 的逐行类型；鸣算屋数据推不出来时兜底 */
+        workshopDamageTypes?: WorkshopDamageTypeTable
+    } = {},
 ): V2ConvertResult => {
     const project: WuwaV2Project = { ...(file.project ?? {} as WuwaV2Project) }
     const phases = { ...(project.phases ?? {}) }
-    const rawTimeline = phases.timeline?.data ?? {
+    const rawTimeline = (phases.timeline?.data ?? {
         refLines: [],
         opBlocks: [],
         damageBlocks: [],
+    }) as WuwaV2TimelineData
+    // 伤害类型：官方工程只写在旧拉表里（v11 导入时会丢），按条目 id 回填到命中上
+    const calcRaw = (phases.calculation?.data ?? {}) as {
+        damageEntryDamageTypes?: Record<string, string[]>
     }
-    const before = (rawTimeline.damageBlocks ?? []).filter((d) => d.sourceType === "op").length
-    const timeline = enhanceTimelineWithOpBlocks(rawTimeline as WuwaV2TimelineData)
-    const after = (timeline.damageBlocks ?? []).filter((d) => d.sourceType === "op").length
+    const typedTimeline = fillInferredDamageTypes(
+        injectDamageTypes(
+            rawTimeline,
+            calcRaw.damageEntryDamageTypes,
+            options.fallbackDamageTypes,
+        ),
+        options.workshopDamageTypes,
+    )
+    // 排轴：不生成操作块，原 op 块全部回绑参考线
+    const timeline = collapseOpBlocksToRefLines(typedTimeline)
+    const damageTypeHits = (timeline.damageBlocks ?? []).reduce(
+        (sum, db) =>
+            sum +
+            (db.skillHits ?? []).filter((hit) => hit.damageTypes?.length).length,
+        0,
+    )
 
     const adapted: WuwaV2Project = {
         ...project,
@@ -238,14 +305,19 @@ export const convertV2Project = (
         file: outFile,
         stats: {
             refLines: timeline.refLines.length,
-            opBlocks: timeline.opBlocks.length,
             damageBlocks: timeline.damageBlocks.length,
             entries: Object.keys(calcData.damageEntryBuffSetIds ?? {}).length,
             buffs: (adapted.buffs ?? calcData.buffSets ?? []).length,
-            convertedToOp: after - before,
+            damageTypeHits,
         },
     }
 }
+
+/** 时间线里是否还有没拿到伤害类型的命中（用于决定要不要查工坊 info） */
+export const hasUntypedHits = (file: WuwaV2ProjectFile): boolean =>
+    (file.project?.phases?.timeline?.data?.damageBlocks ?? []).some((db) =>
+        (db.skillHits ?? []).some((hit) => !hit.damageTypes?.length)
+    )
 
 /** 下载端点：拉官方工程 + seed，做转换，返回工程文件与标题 */
 export const fetchAndConvertV2 = async (
@@ -261,13 +333,27 @@ export const fetchAndConvertV2 = async (
         fetchV2Inputs(env, ref),
     ])
     if (!projectRes.ok) return projectRes
-    // seed 非必需（仅模板校验用）；拿不到也不影响工程导入
-    void inputsRes
-
-    const result = convertV2Project(projectRes.data, {
+    // seed 非必需：官方工程旧拉表缺 `damageEntryDamageTypes` 时，用 seed 的同一份表兜底
+    const seed = inputsRes.ok ? inputsRes.data.seed : undefined
+    const options = {
         projectId: `${ref.code}__${ref.tier || "base"}`,
         name: titleHint || projectRes.data.project?.name,
-    })
+        fallbackDamageTypes: seed?.damageTypes,
+    }
+    let result = convertV2Project(projectRes.data, options)
+    // 鸣算屋数据推不出来时才查工坊 info（同一份请求内最多一轮）
+    if (hasUntypedHits(result.file)) {
+        const teamNames = (projectRes.data.project?.team ?? [])
+            .map((slot) => (slot as { character?: string })?.character)
+            .filter((name): name is string => !!name)
+        const workshop = await fetchWorkshopDamageTypes(env, teamNames)
+        if (Object.keys(workshop).length) {
+            result = convertV2Project(projectRes.data, {
+                ...options,
+                workshopDamageTypes: workshop,
+            })
+        }
+    }
     return {
         ok: true,
         file: result.file,

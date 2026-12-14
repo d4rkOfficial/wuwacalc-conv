@@ -44,6 +44,7 @@ import {
     SCALE_SUFFIX,
     SKILL_TYPE_BY_DAMAGE_TYPE,
 } from "./data/game.ts"
+import { inferDamageTypesFromUpstream } from "./data/damage-types.ts"
 
 // ── 常量 ──────────────────────────────────────────────────────────────────────
 
@@ -291,26 +292,36 @@ const toSkillHit = (
     names: string[],
     character: string,
     element: string,
-    librarySkillType?: string,
+    skillType: string,
 ): CoconutSkillHit => {
     const damageType = optionalString(entry.damageType) ?? ""
+    const alsoAsEffect = optionalString(entry.alsoAsEffect)
+    // v11 起工具箱只认条目自带的 `damageTypes`（不再按名字推断），而旧拉表的
+    // `damageEntryDamageTypes` 会在导入时被迁移丢掉 —— 所以类型必须在排轴这一步就写进命中。
+    // 取值顺序：上游 `damageType` → 命中名 / 技能类型推导；仍推不出时由下载侧查工坊 info 回填。
+    const damageTypes = inferDamageTypesFromUpstream({
+        damageType,
+        hitName,
+        names,
+        alsoAsEffect,
+        skillType,
+    })
     return {
         hitName,
         // 技能库的 skillType 是权威口径（damageType 只表示「算哪种伤害」）；
-        // 查不到时才退回 damageType/名字推断。
-        skillType: librarySkillType || skillTypeOf(damageType, names),
+        // 查不到时才退回 damageType/名字推断（由调用方算好传进来）。
+        skillType,
         // 倍率由调用方填（`toRatio`），段数放在 `hits` 上
         ratio: "",
         element: optionalString(entry.damageElement) || element,
         character,
         hits: 1,
-        // 上游的伤害类型原样带走，拉表要用它落 `damageEntryDamageTypes`
+        // 上游的伤害类型原样带走，拉表阶段也用它落 `damageEntryDamageTypes`（旧版工具箱）
         ...(damageType ? { damageType } : {}),
+        ...(damageTypes.length ? { damageTypes } : {}),
         // 同时视为某种效应（如卡提希娅部分普攻同时算风蚀）：
         // 拉表阶段会把它追加成第二伤害类型，Buff 条件按「类型数组任一命中」生效
-        ...(optionalString(entry.alsoAsEffect)
-            ? { alsoAsEffect: optionalString(entry.alsoAsEffect) }
-            : {}),
+        ...(alsoAsEffect ? { alsoAsEffect } : {}),
     }
 }
 
@@ -489,25 +500,40 @@ const collectMemberItems = (
             const alsoAsEffect = optionalString(entry?.alsoAsEffect) ||
                 optionalString(unit.alsoAsEffect) ||
                 optionalString(skill.alsoAsEffect)
+            // 鸣算屋侧的类型来源：技能段 / Hit → 目录条目 → 阶段技能 → 技能库（`character-skills.json`）
+            const damageType = optionalString(unit.damageType) ??
+                optionalString(entry?.damageType) ??
+                optionalString(skill.damageType) ??
+                optionalString(librarySkill?.damageType) ?? ""
             const unitEntry = entry
                 ? {
                     ...entry,
-                    damageType: unit.damageType ?? entry.damageType,
+                    damageType,
                     alsoAsEffect,
                 }
                 : {
                     baseMult: unit.baseMult ?? skill.baseMult,
                     multCount: unit.multCount ?? skill.multCount,
-                    damageType: unit.damageType ?? skill.damageType,
+                    damageType,
                     alsoAsEffect,
                 }
+            const skillType = librarySkill?.skillType ||
+                skillTypeOf(damageType, nameCandidates)
+            const displayName = displayNameOf(
+                nameCandidates,
+                skillType,
+                !entry?.librarySkillName ||
+                    (optionalString(entry?.librarySkillName) ?? "").startsWith(
+                        "声骸·",
+                    ),
+            )
             const base = toSkillHit(
                 unitEntry,
-                "",
+                displayName,
                 nameCandidates,
                 character,
                 element,
-                librarySkill?.skillType,
+                skillType,
             )
             const isSplitHit = units.length > 1 || unit !== skill
             items.push({

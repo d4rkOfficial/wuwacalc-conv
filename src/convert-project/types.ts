@@ -383,10 +383,16 @@ export interface CoconutSkillHit {
     /**
      * 上游技能的 `damageType`（`普攻` / `重击` / `共鸣技能` / …），原样带过来。
      *
-     * 工具箱的 `resolveDamageTypes()` 会先看显式配置、再自己推断；推断靠技能名与角色文案，
-     * 鸣算屋的技能名（技能库全名）多半对不上，所以这里把上游的权威类型带进条目。
+     * 只作为转换内部的溯源字段：工具箱读不懂短名，真正生效的是下面的 `damageTypes`。
      */
     damageType?: string
+    /**
+     * 工具箱伤害类型**全名**（`普攻伤害` / `重击伤害` / …），写进 `skillHits[].damageTypes`。
+     *
+     * 工具箱 v11 的 `resolveDamageTypes()` 第一优先读它；只写旧拉表的
+     * `damageEntryDamageTypes` 会在 v10→v11 迁移时被丢弃，导入后整轴归「其它类型伤害」。
+     */
+    damageTypes?: string[]
     /** 同时视为某种效应（上游 `alsoAsEffect`），拉表阶段会追加 `效应伤害` */
     alsoAsEffect?: string
     /** 上游技能目录 id（用于差分对齐；一个技能本体/额外条目共用） */

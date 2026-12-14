@@ -1,6 +1,12 @@
 /// <reference lib="deno.ns" />
 import { deepStrictEqual, strictEqual } from "node:assert/strict"
-import { convertWuwaCalcProjectToCoconutProjectFile } from "./index.ts"
+import {
+    applyDamageTypeFallbacks,
+    convertWuwaCalcProjectParts,
+    convertWuwaCalcProjectToCoconutProjectFile,
+    hasUntypedHits,
+} from "./index.ts"
+import { workshopDamageTypeKey } from "./data/damage-types.ts"
 import type { ConvertProjectInput } from "./index.ts"
 import { convertTeamPhase } from "./team.ts"
 import { convertConfigPhase } from "./config.ts"
@@ -609,8 +615,10 @@ Deno.test("排轴：直伤落到参考线，一个技能只落一条倍率", () 
         element: "热熔",
         character: "爱弥斯",
         hits: 1,
-        // 上游的伤害类型原样带到轴上，拉表用它落 `damageEntryDamageTypes`
+        // 上游的伤害类型原样带到轴上（溯源用），并落成工具箱认的全名
         damageType: "普攻",
+        // 工具箱 v11 的第一优先来源（`skillHits[].damageTypes`）
+        damageTypes: ["普攻伤害"],
         // 上游目录 id：差分对齐用（不参与伤害计算）
         catalogId: "c1",
     })
@@ -2064,7 +2072,120 @@ Deno.test("拉表：上游的伤害类型显式落到 damageEntryDamageTypes", (
         d0: ["重击伤害"],
         d1: ["普攻伤害"],
         d2: ["共鸣解放伤害"],
+        // 上游没给类型 → 按技能类型推导（常态攻击 → 普攻伤害）
+        d3: ["普攻伤害"],
     })
+})
+
+Deno.test("排轴：伤害类型写成工具箱全名（v11 导入后不再是「其它」）", () => {
+    // 工具箱 v11 的 `resolveDamageTypes()` 不再按技能名推断，且 v10→v11 迁移会丢弃旧拉表的
+    // `damageEntryDamageTypes` —— 类型只能靠 `skillHits[].damageTypes` 带进工程。
+    const payload = {
+        team: { axisDuration: 25 },
+        members: [
+            {
+                name: "甲",
+                phases: [{
+                    name: "阶段",
+                    skills: [
+                        { name: "苍剑式第一段", catalogId: "c1" },
+                        { name: "墨鹤协同", catalogId: "c2" },
+                        { name: "普攻·风蚀", catalogId: "c3" },
+                        { name: "无名招式", catalogId: "c4" },
+                    ],
+                }],
+                rotationCatalog: [
+                    {
+                        id: "c1",
+                        name: "苍剑式第一段",
+                        // 名字里没有「重击」，靠工具箱推断只会得到普攻
+                        damageType: "重击",
+                        axisOffsetPx: 0,
+                        multCount: 1,
+                        baseMult: 100,
+                        multComponents: [],
+                    },
+                    {
+                        id: "c2",
+                        name: "墨鹤协同",
+                        damageType: "普攻",
+                        axisOffsetPx: 40,
+                        multCount: 1,
+                        baseMult: 100,
+                        multComponents: [],
+                    },
+                    {
+                        id: "c3",
+                        name: "普攻·风蚀",
+                        damageType: "普攻",
+                        alsoAsEffect: "风蚀",
+                        axisOffsetPx: 80,
+                        multCount: 1,
+                        baseMult: 100,
+                        multComponents: [],
+                    },
+                    {
+                        // 上游没给类型、名字也推不出：不写，留给工坊 info
+                        id: "c4",
+                        name: "无名招式",
+                        axisOffsetPx: 120,
+                        multCount: 1,
+                        baseMult: 100,
+                        multComponents: [],
+                    },
+                ],
+            },
+        ],
+        specialSkills: { characters: [], items: [] },
+    } as never
+
+    const { phase } = convertTimelinePhase(payload)
+    const hits = phase.data!.damageBlocks.flatMap((b) => b.skillHits)
+    const typesOf = (hitName: string) =>
+        hits.find((hit) => hit.hitName === hitName)?.damageTypes
+
+    assertEquals(typesOf("苍剑式第一段"), ["重击伤害"])
+    assertEquals(typesOf("墨鹤协同"), ["普攻伤害", "协同攻击伤害"])
+    assertEquals(typesOf("普攻·风蚀"), ["普攻伤害", "效应伤害"])
+    assertEquals(typesOf("无名招式"), undefined)
+})
+
+Deno.test("排轴+拉表：鸣算屋推不出时用工坊 info 补类型", () => {
+    const payload = {
+        team: { axisDuration: 25 },
+        members: [{
+            name: "甲",
+            characterId: "c1",
+            phases: [{ name: "阶段", skills: [{ name: "未知招式", catalogId: "x1" }] }],
+            rotationCatalog: [{
+                id: "x1",
+                name: "未知招式",
+                axisOffsetPx: 0,
+                multCount: 1,
+                baseMult: 100,
+                multComponents: [],
+            }],
+        }],
+        specialSkills: { characters: [], items: [] },
+    } as never
+    const parts = convertWuwaCalcProjectParts(
+        { payload: { data: payload } } as never,
+        EMPTY_TABLES,
+    )
+    // 没有 damageType / 技能库名 → 推不出类型，需要工坊 info
+    assertEquals(hasUntypedHits(parts), true)
+    applyDamageTypeFallbacks(parts, {
+        甲: { [workshopDamageTypeKey("", "未知招式")]: ["普攻伤害"] },
+    })
+    assertEquals(hasUntypedHits(parts), false)
+    const block = parts.timeline.phase.data!.damageBlocks[0]
+    assertEquals(block.skillHits[0].damageTypes, ["普攻伤害"])
+    assertEquals(
+        parts.calculation.phase.data!.damageEntryDamageTypes[
+            `${block.id}-|未知招式#攻击`
+        ],
+        ["普攻伤害"],
+    )
 })
 
 Deno.test("拉表：伤害类型条件按上游类型判定，不受技能名影响", () => {

@@ -16,11 +16,16 @@
  */
 
 import type { WuwaCalcSchemeDetail } from "./types.ts"
-import { convertWuwaCalcProjectToCoconutProjectFile } from "./convert-project/index.ts"
+import {
+    buildCoconutProjectFile,
+    convertWuwaCalcProjectParts,
+    hasUntypedHits,
+} from "./convert-project/index.ts"
 import {
     isProjectTablesEmpty,
     loadProjectTables,
 } from "./convert-project/tables.ts"
+import { fetchWorkshopDamageTypes } from "./workshop-damage-types.ts"
 import type { CoconutProjectFile } from "./convert-project/types.ts"
 import {
     DETAIL_TIMEOUT_MS,
@@ -127,13 +132,22 @@ const fetchAndConvert = async (
     const variant = configIndex !== undefined
         ? result.detail.summary?.configVariants?.[configIndex]
         : undefined
+    const parts = convertWuwaCalcProjectParts(result.detail, tables, {
+        configVariant: variant ?? null,
+    })
+    // 伤害类型：先按鸣算屋数据推；仍有推不出的命中时才查工坊 info
+    let workshopDamageTypes
+    if (hasUntypedHits(parts)) {
+        workshopDamageTypes = await fetchWorkshopDamageTypes(
+            env,
+            (parts.payload.members ?? []).map((member) => member?.name),
+        )
+    }
     return {
         ok: true,
-        file: convertWuwaCalcProjectToCoconutProjectFile(
-            result.detail,
-            tables,
-            variant ? { configVariant: variant } : {},
-        ),
+        file: buildCoconutProjectFile(parts, result.detail, {
+            workshopDamageTypes,
+        }),
         title: result.detail?.title ?? "",
         degraded: isProjectTablesEmpty(tables),
     }

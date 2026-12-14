@@ -3,7 +3,8 @@
  *
  * 契约与 v1 相同（见 wuwa-afyg-share docs/api.md 最小集）：返回椰果工程 JSON 附件，
  * 工具箱 `parseProjectFile()` 可直接导入。数据来自 v2 官方 `project.json`（天然总伤一致），
- * 本层做「格式适配 + 时序排轴转操作块」增强（见 convert-v2-project.ts）。
+ * 本层做「格式适配 + 伤害类型回填」增强：排轴全部保留参考线、不生成操作块
+ * （见 convert-v2-project.ts）。
  *
  * **一个方案 = 一个工程**：分享码只带 `v2-{方案码}`，不含 tier。同一方案的多档
  * 配置合成为一个工程，下载时按主档（base 优先，否则第一档）定位官方 project.json。
@@ -87,6 +88,5 @@ export const handleV2DownloadProject = async (
     return attachmentResponse(result.file, result.title, {
         "x-project-cache": cached ? "refresh" : "miss",
         "x-wuwacalc-version": "v2",
-        "x-v2-op-blocks": String(result.stats.opBlocks),
     })
 }
