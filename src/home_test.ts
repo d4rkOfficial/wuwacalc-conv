@@ -242,15 +242,25 @@ Deno.test("首页：背景两个角色可由 bgNames 指定，随机时多次渲
     assert(combos.size > 1, "不固定时多次渲染出现不同角色组")
 })
 
-Deno.test("首页：标题栏实心不透明，不再透出背景立绘瀑布", () => {
+Deno.test("首页：次级标题栏通栏贴顶、实心不透明，不再透出背景", () => {
     const html = renderHomePage({ v1Projects: [], v2Projects: [] })
     assert(
         !html.includes("color-mix(in srgb, var(--paper) 94%, transparent)"),
         "标题栏不再半透明",
     )
+    // 背景挪到通栏的 .plaza-head 上，实心不透明
     assert(
-        /\.plaza-head-inner \{[^}]*background: var\(--paper\);/.test(html),
-        "标题栏实心背景",
+        /\.plaza-head \{[^}]*background: var\(--paper\);/.test(html),
+        "通栏标题栏实心背景",
+    )
+    // 负 margin 撑满视口宽度（通栏），sticky 贴顶
+    assert(
+        /\.plaza-head \{[^}]*margin: 0 calc\(50% - 50vw\)/.test(html),
+        "标题栏通栏（宽度最大化）",
+    )
+    assert(
+        /\.plaza-head \{[^}]*position: sticky; top: var\(--nav-h\)/.test(html),
+        "标题栏滚动贴顶",
     )
 })
 

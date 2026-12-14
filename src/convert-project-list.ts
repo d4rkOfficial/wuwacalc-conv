@@ -1,11 +1,12 @@
 /**
- * 端点：`GET /api/public/projects` —— 工坊「工程广场」列表。
+ * 端点：`GET /api/public/projects` —— 工坊「工程广场」列表（**聚合 v1 + v2**）。
  *
- * 上游：鸣算屋 `GET /api/public-schemes?page&pageSize&sort&q…`
+ * 上游：
+ * - v1：`GET /api/public-schemes?page&pageSize&sort&q…`
+ * - v2：`GET /v2/api/library/catalog.json`（静态目录，逐 tier 展开）
  *
- * | 上游 | 下游 |
- * | --- | --- |
- * | `GET /api/public-schemes?page&pageSize&sort&q…` | `GET /api/public/projects?page&perPage&sort&q…` |
+ * 两个来源各自转成工坊列表口径后合并成一条列表，统一分页返回。
+ * 客户端只认这一个端点，`/api/v2/projects` 已废弃。单侧上游失败不影响另一侧。
  *
  * ## 字段对齐说明
  *
@@ -26,8 +27,13 @@
 
 import { errorResponse, fetchUpstream, json, LIST_TIMEOUT_MS } from "./http.ts"
 import type { Bindings } from "./http.ts"
+import {
+    convertV2CatalogToProjectList,
+    filterV2Catalog,
+} from "./convert-v2-list.ts"
+import { fetchV2Catalog } from "./wuwacalc-v2.ts"
+import type { CoconutProject } from "./types.ts"
 import type {
-    CoconutProject,
     CoconutProjectListResponse,
     CoconutTeamPreviewSlot,
     WuwaCalcListQuery,
@@ -308,68 +314,92 @@ export const convertWuwaCalcProjectListToCoconutProjectList = (
 // ── 端点 ──────────────────────────────────────────────────────────────────────
 
 /**
- * 转发到鸣算屋 `/api/public-schemes` 并转换响应体。
+ * 拉取 v1 全量方案并转成工坊列表卡片。
  *
- * 工坊单页最多 50 条，而鸣算屋 `pageSize` 上限为 30，因此这里按需拉取上游多页再拼接切片，
- * 保证「客户端第 N 页」的语义正确。
+ * 聚合端点要跨 v1/v2 统一分页，因此这里拉全量（鸣算屋 pageSize 上限 30，
+ * 逐页累加到 total），而不是只拉客户端请求的那一页。失败返回 null。
  */
-export const handleListProjects = async (
-    url: URL,
+const fetchAllV1Projects = async (
     env: Bindings,
-): Promise<Response> => {
-    const { page, perPage, pageSize, search } = buildWuwaCalcListQuery(
-        url.searchParams,
-    )
-
-    // 客户端要的区间 [start, start + perPage) 落在上游第几页、需要几页
-    const start = (page - 1) * perPage
-    const firstUpstreamPage = Math.floor(start / pageSize) + 1
-    const offsetInFirstPage = start % pageSize
-    const pagesNeeded = Math.ceil((offsetInFirstPage + perPage) / pageSize)
-
+    search: URLSearchParams,
+): Promise<CoconutProject[] | null> => {
     const collected: WuwaCalcSchemeListItem[] = []
     let total = 0
-    let upstreamBody: WuwaCalcSchemeListResponse = {}
-
-    for (let i = 0; i < pagesNeeded; i++) {
+    for (let upstreamPage = 1;; upstreamPage++) {
         const params = new URLSearchParams(search)
-        params.set("page", String(firstUpstreamPage + i))
-
+        params.set("page", String(upstreamPage))
         const upstream = await fetchUpstream(
             env,
             `/api/public-schemes?${params}`,
             LIST_TIMEOUT_MS,
         )
-        if (!upstream.ok) return upstream.response
+        if (!upstream.ok) return null
 
         let body: WuwaCalcSchemeListResponse
         try {
             body = await upstream.res.json() as WuwaCalcSchemeListResponse
         } catch {
-            return errorResponse(502, "上游返回内容不是合法 JSON")
+            return null
         }
-
-        if (i === 0) {
-            upstreamBody = body
-            total = Math.max(0, Number(body?.total) || 0)
-        }
-
         const items = Array.isArray(body?.items) ? body.items : []
         collected.push(...items)
-        // 不满一页说明上游已经到底，不必再翻
-        if (items.length < pageSize) break
+        if (upstreamPage === 1) total = Math.max(0, Number(body?.total) || 0)
+        // 到底：这一页不足一页，或已经收满声明的总数
+        if (items.length < WUWACALC_LIST_MAX_PAGE_SIZE) break
+        if (total > 0 && collected.length >= total) break
+        // 安全上限，避免异常 total 导致无限翻页
+        if (upstreamPage >= 50) break
+    }
+    return collected.map(convertWuwaCalcProjectToCoconutProject)
+}
+
+/**
+ * 聚合端点：并行拉 v1 方案 + v2 目录，合并成一条工坊列表后统一分页。
+ *
+ * - 两个来源都转成 `CoconutProject`，按 `code` 去重（v2 的 `code` 带 `__tier`，天然不撞）；
+ * - 单侧上游失败时忽略该侧、另一侧照常返回；两侧都失败才返回错误；
+ * - `q` 关键词对 v1 透传给上游、对 v2 用 {@link filterV2Catalog} 过滤；
+ * - 合并结果按 `createdAt` 降序（新的在前），再按客户端 `page` / `perPage` 切片。
+ */
+export const handleListProjects = async (
+    url: URL,
+    env: Bindings,
+): Promise<Response> => {
+    const { page, perPage, search } = buildWuwaCalcListQuery(url.searchParams)
+    const q = (optionalString(url.searchParams.get("q")) ?? "").trim().toLowerCase()
+
+    const [v1Projects, v2Upstream] = await Promise.all([
+        fetchAllV1Projects(env, search),
+        fetchV2Catalog(env),
+    ])
+
+    let v2Projects: CoconutProject[] = []
+    if (v2Upstream.ok) {
+        const filtered = q ? filterV2Catalog(v2Upstream.data, q) : v2Upstream.data
+        v2Projects = convertV2CatalogToProjectList(filtered, {
+            page: 1,
+            perPage: Number.MAX_SAFE_INTEGER,
+        }).projects
     }
 
-    const pageItems = collected.slice(
-        offsetInFirstPage,
-        offsetInFirstPage + perPage,
-    )
+    if (!v1Projects && !v2Upstream.ok) {
+        return errorResponse(502, "v1 / v2 上游均不可用")
+    }
 
+    // 合并 + 按 code 去重（v1 优先）+ 新方案在前
+    const seen = new Set<string>()
+    const merged: CoconutProject[] = []
+    for (const project of [...(v1Projects ?? []), ...v2Projects]) {
+        if (seen.has(project.code)) continue
+        seen.add(project.code)
+        merged.push(project)
+    }
+    merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+
+    const start = (page - 1) * perPage
+    const projects = merged.slice(start, start + perPage)
     return json(
-        convertWuwaCalcProjectListToCoconutProjectList(
-            { ...upstreamBody, total },
-            { page, perPage, items: pageItems },
-        ),
+        { projects, total: merged.length, page, perPage },
         200,
         { "cache-control": `public, max-age=${LIST_CACHE_SECONDS}` },
     )

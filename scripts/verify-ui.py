@@ -56,6 +56,17 @@ with sync_playwright() as p:
     )
     page = ctx.new_page()
 
+    # ── 聚合 API：/api/public/projects = v1 + v2；/api/v2/projects 已移除 ──
+    api_res = page.request.get(BASE + "/api/public/projects?perPage=50")
+    check("聚合列表接口 200", api_res.status == 200)
+    api = api_res.json()
+    codes = [p.get("code", "") for p in api.get("projects", [])]
+    check("聚合列表含 v1 与 v2 工程",
+          any("__" not in c for c in codes) and any("__" in c for c in codes),
+          f"v1={sum('__' not in c for c in codes)} v2={sum('__' in c for c in codes)}")
+    legacy = page.request.get(BASE + "/api/v2/projects")
+    check("/api/v2/projects 已移除（404）", legacy.status == 404, str(legacy.status))
+
     # ── 首页 ───────────────────────────────────────────────────────────────
     page.goto(BASE + "/", wait_until="networkidle", timeout=120000)
     page.wait_for_timeout(1200)
@@ -100,11 +111,23 @@ with sync_playwright() as p:
           and "rgb(79, 138, 134)" not in btn_bg
           and bool(body_p1),
           f"body --p1={body_p1} btn={btn_bg[:70]}")
-    # 广场标题栏：实心不透明、贴顶，不透出背后立绘瀑布
-    head_bg = page.eval_on_selector(
-        ".plaza-head-inner", "e => getComputedStyle(e).backgroundColor")
+    # 广场标题栏：通栏 + 实心不透明 + 贴顶，不透出背后立绘瀑布
+    head_box = page.eval_on_selector(
+        ".plaza-head", "e => ({w: e.getBoundingClientRect().width, pos: getComputedStyle(e).position, bg: getComputedStyle(e).backgroundColor})")
+    view_w = page.evaluate("window.innerWidth")
+    check("标题栏通栏（宽度=视口）",
+          abs(head_box["w"] - view_w) <= 2, f'{head_box["w"]:.0f}/{view_w}')
+    check("标题栏 sticky 贴顶", head_box["pos"] == "sticky", head_box["pos"])
     check("标题栏实心不透明",
-          head_bg not in ("transparent", "rgba(0, 0, 0, 0)"), head_bg)
+          head_box["bg"] not in ("transparent", "rgba(0, 0, 0, 0)"), head_box["bg"])
+    # 滚动到 v2 广场时标题栏贴到 nav 下方（不露背景缝隙）
+    page.eval_on_selector("#plaza-v2", "e => window.scrollTo(0, e.offsetTop - 56)")
+    page.wait_for_timeout(400)
+    heads = page.eval_on_selector_all(
+        ".plaza-head", "els => els.map(e => ({top: e.getBoundingClientRect().top, w: e.getBoundingClientRect().width}))")
+    check("滚动时标题栏贴顶且通栏",
+          any(abs(h["w"] - view_w) <= 2 and 40 <= h["top"] <= 70 for h in heads),
+          str(heads[:2]))
     # 卡片全队取色作用域
     card_scopes = page.eval_on_selector_all(".card[data-palette]", "els => els.length")
     check("首页卡片全队取色作用域", card_scopes > 0, f"{card_scopes} 张卡")
