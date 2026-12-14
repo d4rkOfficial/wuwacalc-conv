@@ -20,7 +20,7 @@ import type {
     ReportEngineSkill,
 } from "./convert-project-report-engine.ts"
 import { portraitNames } from "./portrait-art.ts"
-import { renderReportView, type ReportRow } from "./report-view.ts"
+import { renderReportView, type ReportCompareRow } from "./report-view.ts"
 
 export interface ReportZone {
     zoneId: string
@@ -617,91 +617,45 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
     })
 
     const engine = report.engine
-    const consistency: ReportRow[] = []
-    if (engine?.available) {
-        consistency.push(
-            {
-                label: "鸣算屋快照总伤",
-                value: numberText(engine.total.wuwa),
-                note: "分享时保存的结算",
-            },
-            {
-                label: "椰果工具箱总伤",
-                value: numberText(engine.total.coconut),
-                note: "服务端快照",
-            },
-            {
-                label: "总伤偏差",
-                value: pctOf(engine.total.rel),
-                note: "相差 " + (engine.total.delta >= 0 ? "+" : "") +
-                    numberText(engine.total.delta),
-                ok: Math.abs(engine.total.rel) < 0.005,
-            },
-        )
-    }
-    consistency.push(
-        {
-            label: "伤害条目",
-            value: String(report.entries.length),
-            note: "完整转换",
-        },
-        {
-            label: "已绑定条目",
-            value: String(report.stages.boundEntries),
-            note: "Buff 绑定",
-        },
-        {
-            label: "参考线 / 伤害块",
-            value: report.stages.refLines + " / " + report.stages.damageBlocks,
-        },
-    )
+    const ok = engine?.available
+        ? Math.abs(engine.total.rel) < 0.005
+        : true
+    const verdictLabel = engine?.available
+        ? (ok ? "总伤一致" : "总伤有偏差")
+        : "转换完成"
+    const verdictHeadline = engine?.available
+        ? "鸣潮屋 " + numberText(engine.total.wuwa) +
+            " vs 椰果工具箱 " + numberText(engine.total.coconut) +
+            "（偏差 " + pctOf(engine.total.rel) + "）"
+        : "伤害条目 " + report.entries.length +
+            " 已完整映射，Buff " + report.stages.buffs + " 条"
 
-    const stats: ReportRow[] = []
-    // 逐技能引擎对比优先（有静态快照时取偏差最大的若干条，价值最高）
-    if (engine?.available && engine.detailed) {
-        for (const skill of [...engine.skills]
-            .sort((a, b) => Math.abs(b.rel) - Math.abs(a.rel))
-            .slice(0, 8)) {
-            stats.push({
-                label: "逐技能 · " + skill.character + " " + skill.wuwaName,
-                value: pctOf(skill.rel),
-                note: numberText(skill.wuwaDamage) + " → " +
-                    numberText(skill.coconutDamage),
-                ok: Math.abs(skill.rel) < 0.005,
-            })
-        }
-    }
-    // 全局 Buff 提取列表（代表性若干条）
-    for (const buff of (report.buffs ?? []).slice(0, 4)) {
-        stats.push({
-            label: "Buff · " + (buff.source || "全局"),
-            value: buff.name + " " + numberText(Number((buff as { value?: number }).value ?? 0)),
-        })
-    }
-    if (!stats.length) {
-        stats.push({
+    // 对比卡：转换结果三项，字段与顺序与 v2 完全一致。
+    // v1 是四阶段转换，时序块（damageBlocks）即承载操作语义的操作块。
+    const compare: ReportCompareRow[] = [
+        {
             label: "Buff 实例",
-            value: String(report.stages.buffs),
-            note: "拉表阶段",
-        })
-    }
+            value: report.stages.buffs + " 个",
+            note: "拉表阶段提取",
+        },
+        {
+            label: "参考线",
+            value: report.stages.refLines + " 条",
+            note: "原时间线保留",
+        },
+        {
+            label: "操作块",
+            value: report.stages.damageBlocks + " 个",
+            note: "时序块 · 不改伤害",
+        },
+    ]
 
     const names = report.team
         .map((slot) => slot.character)
         .filter((name): name is string => typeof name === "string" && !!name)
     const artNames = portraitNames(names, 3)
     const pick = (i: number): string => artNames[i] ?? artNames[0] ?? ""
-    const cardNames: [string, string, string] = [pick(0), pick(1), pick(2)]
-
-    const ok = engine?.available
-        ? Math.abs(engine.total.rel) < 0.005
-        : true
-    const verdictHeadline = engine?.available
-        ? "鸣算屋快照 " + numberText(engine.total.wuwa) +
-            " vs 椰果工具箱 " + numberText(engine.total.coconut) +
-            "（偏差 " + pctOf(engine.total.rel) + "）"
-        : "伤害条目 " + report.entries.length +
-            " 已完整映射，Buff " + report.stages.buffs + " 条"
+    const cardNames: [string, string] = [pick(0), pick(1)]
 
     return renderReportView({
         version: "v1",
@@ -714,13 +668,10 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
             engine?.available ? "双引擎快照审计" : "转换映射报告",
         ],
         team,
-        verdictLabel: engine?.available
-            ? (ok ? "总伤一致" : "总伤有偏差")
-            : "转换完成",
+        verdictLabel,
         verdictOk: ok,
         verdictHeadline,
-        consistency,
-        stats,
+        compare,
         cardNames,
     })
 }

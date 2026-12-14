@@ -68,6 +68,22 @@ export const portraitNames = (names: string[], max = 6): string[] =>
     (names ?? []).filter(hasPortrait).slice(0, max)
 
 /**
+ * 从全部有立绘的角色里随机取 count 个不同角色（主页背景叠底用）。
+ * 每次渲染重新洗牌，因此刷新页面会换一组角色；主色由前端 canvas 从这两张立绘
+ * 实时算出，所以按钮/标题主题色自动跟随这两个随机角色，无需维护色表。
+ */
+export const randomPortraitNames = (count = 2): string[] => {
+    const pool = Object.keys(PORTRAITS).filter((name) => hasPortrait(name))
+    for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const tmp = pool[i]
+        pool[i] = pool[j]
+        pool[j] = tmp
+    }
+    return pool.slice(0, count)
+}
+
+/**
  * 立绘叠底元素。placement：
  * - bottom-left / bottom-right：主页整屏背景角落
  * - card-left / card-right：报告卡片内一侧

@@ -202,13 +202,56 @@ Deno.test("首页：作者标注 v1@ / v2@，卡片链到对应报告", () => {
     assert(html.includes('href="/share/v2/MC-23GLXE__base"'), "v2 报告链接")
 })
 
-Deno.test("首页：不展示任何使用方法截图（无 img / usage-figure）", () => {
+Deno.test("首页：不展示任何使用方法截图（无 usage-figure）", () => {
     const html = renderHomePage({ v1Projects: [], v2Projects: [] })
-    assert(!html.includes("<img"), "不应有截图 img")
     assert(!html.includes("usage-figure"), "不应有 usage-figure")
     assert(!html.includes(USAGE_IMAGE_PATHS.dark), "不应引用暗色截图")
     assert(!html.includes(USAGE_IMAGE_PATHS.light), "不应引用亮色截图")
     assert(!html.includes("usage-layout"), "不应有图文双列布局")
+})
+
+Deno.test("首页：卡片右上角为三角色的圆形头像，不再是单个立绘", () => {
+    const html = renderHomePage({
+        v1Projects: [{
+            ...sampleV1,
+            names: ["秧秧·玄翎", "穗穗", "莫特斐", "今汐"],
+        }],
+        v2Projects: [],
+    })
+    const card = /<a class="card pop"[\s\S]*?<\/a>/.exec(html)?.[0] ?? ""
+    assert(card.includes('class="card-avatars"'), "三头像容器")
+    assertEquals((card.match(/class="card-avatar"/g) ?? []).length, 3, "三个头像")
+    assert(card.includes("/IconRoleHead256/"), "头像是头像资源 URL")
+    assert(!card.includes("card-portrait"), "不再用单立绘角标")
+    assert(!card.includes("/IconRolePile/"), "卡片内不引用立绘大图")
+})
+
+Deno.test("首页：背景两个角色可由 bgNames 指定，随机时多次渲染会变化", () => {
+    const fixed = renderHomePage({
+        v1Projects: [], v2Projects: [], bgNames: ["今汐", "长离"],
+    })
+    assert(fixed.includes('data-palette="今汐|长离"'), "取色作用域为指定两角色")
+    assert(fixed.includes("T_IconRole_Pile_jinxi_UI.webp"), "左下立绘=今汐")
+    assert(fixed.includes("T_IconRole_Pile_changli_UI.webp"), "右下立绘=长离")
+    const combos = new Set<string>()
+    for (let i = 0; i < 12; i++) {
+        const html = renderHomePage({ v1Projects: [], v2Projects: [] })
+        const m = /data-palette="([^"]+)"/.exec(html)
+        if (m) combos.add(m[1])
+    }
+    assert(combos.size > 1, "不固定时多次渲染出现不同角色组")
+})
+
+Deno.test("首页：标题栏实心不透明，不再透出背景立绘瀑布", () => {
+    const html = renderHomePage({ v1Projects: [], v2Projects: [] })
+    assert(
+        !html.includes("color-mix(in srgb, var(--paper) 94%, transparent)"),
+        "标题栏不再半透明",
+    )
+    assert(
+        /\.plaza-head-inner \{[^}]*background: var\(--paper\);/.test(html),
+        "标题栏实心背景",
+    )
 })
 
 Deno.test("首页：上游文本一律转义，不给注入留口子", () => {

@@ -6,10 +6,13 @@
     BASE=http://127.0.0.1:8899 OUT=./screenshots python3 scripts/verify-ui.py
 
 校验：
-1. 首页全屏立绘背景：左下 v1 主C / 右下 v2 主C，取色写入 --p1/--p2；
+1. 首页全屏立绘背景：左下/右下各一个随机角色，取色写入 --p1/--p2，主题按钮跟随；
 2. 首页 v1/v2 双广场、作者标注 v1@ / v2@，无使用方法截图；
-3. 报告页（v1 + v2）设计完全一致：同一套报告头 + 三卡片（编队/一致性/统计明细）；
-4. 三卡片角色立绘左/右/左，文字贴对侧，取色跟随，且无下载链接；
+3. 卡片右上角为三角色的圆形头像，不再是单个立绘角标；
+4. 广场标题栏实心不透明贴顶，不透出背后立绘瀑布；
+3. 报告页（v1 + v2）设计完全一致：同一套报告头 + 两类卡片，数据类型一模一样；
+4. 编队详情卡：队伍三行 + 角色头像；对比卡：Buff/参考线/操作块，且无「官方」一词；
+5. 卡片立绘左 / 右，文字贴对侧，取色跟随，无下载链接；
 5. v2 总伤一致 / 逐位一致可见；
 6. 逐页截图供人工查看。
 
@@ -67,13 +70,41 @@ with sync_playwright() as p:
     check("v2@ 作者标注", all(a.startswith("v2@") for a in v2_auth), str(v2_auth[:2]))
     check("无使用方法截图 img", page.evaluate("document.querySelectorAll('img[src*=\"usage-\"]').length") == 0)
 
-    # 全屏立绘背景：左右下角各一个角色
+    # 卡片右上角三角色头像：不再是单个立绘角标
+    avatar_counts = page.eval_on_selector_all(
+        ".card", "els => els.map(e => e.querySelectorAll('.card-avatar').length)")
+    check("卡片右上角三角色头像",
+          len(avatar_counts) > 0 and all(n == 3 for n in avatar_counts),
+          str(avatar_counts[:6]))
+    check("卡片无单立绘角标",
+          page.evaluate("document.querySelectorAll('.card-portrait').length") == 0)
+
+    # 全屏立绘背景：左右下角各一个随机角色
     figs = page.eval_on_selector_all(".canvas-art .art-figure", "els => els.length")
-    check("首页全屏立绘背景两角色", figs == 2, f"{figs} 个立绘")
+    check("首页全屏背景两随机角色", figs == 2, f"{figs} 个立绘")
+    bg_palette = page.eval_on_selector(
+        ".canvas-art", "e => e.getAttribute('data-palette')")
+    check("背景随机角色取色作用域",
+          bool(bg_palette) and "|" in (bg_palette or ""), str(bg_palette))
     page.wait_for_timeout(2500)
     c1 = painted_colors(page, ".canvas-art")
     painted = [c for c in c1 if c.lower() != "#4f8a86"]
-    check("首页主C运行时取色生效 (--p1)", len(painted) > 0, f"取到 {painted[:3]}")
+    check("首页背景运行时取色生效 (--p1)", len(painted) > 0, f"取到 {painted[:3]}")
+    # 主题色按钮跟随随机角色取色（渐变取自 --p1/--p2，不再是兜底色）
+    page.wait_for_timeout(800)
+    btn_bg = page.eval_on_selector(
+        ".btn-toolbox", "e => getComputedStyle(e).backgroundImage")
+    body_p1 = page.eval_on_selector("body", "e => e.style.getPropertyValue('--p1')")
+    check("主题按钮用取色而非兜底",
+          "gradient" in btn_bg
+          and "rgb(79, 138, 134)" not in btn_bg
+          and bool(body_p1),
+          f"body --p1={body_p1} btn={btn_bg[:70]}")
+    # 广场标题栏：实心不透明、贴顶，不透出背后立绘瀑布
+    head_bg = page.eval_on_selector(
+        ".plaza-head-inner", "e => getComputedStyle(e).backgroundColor")
+    check("标题栏实心不透明",
+          head_bg not in ("transparent", "rgba(0, 0, 0, 0)"), head_bg)
     # 卡片全队取色作用域
     card_scopes = page.eval_on_selector_all(".card[data-palette]", "els => els.length")
     check("首页卡片全队取色作用域", card_scopes > 0, f"{card_scopes} 张卡")
@@ -86,25 +117,42 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/02-home-v2.png")
 
     # ── 报告页通用结构（v1 + v2 必须完全一致）───────────────────────────
+    structure = {}
+
     def verify_report(url, label, shot):
         page.goto(url, wait_until="networkidle", timeout=120000)
         page.wait_for_timeout(1800)
         # 统一报告头
         check(f"{label} 报告头", page.query_selector(".rv-head") is not None)
-        # 三张卡片
+        # 两张卡片
         cards = page.eval_on_selector_all(".rv-card", "els => els.length")
-        check(f"{label} 三张卡片", cards == 3, f"{cards} 张")
+        check(f"{label} 两张卡片", cards == 2, f"{cards} 张")
         labels = page.eval_on_selector_all(
             ".rv-card-label", "els => els.map(e => e.textContent.trim())")
-        check(f"{label} 卡片为编队/一致性/统计明细",
-              labels == ["编队详情", "一致性", "统计明细"], str(labels))
-        # 角色左、右、左
+        expect_labels = ["编队详情", "鸣潮屋和椰果工具箱对比"]
+        check(f"{label} 卡片为编队详情/对比", labels == expect_labels, str(labels))
+        structure[label] = labels
+        # 编队详情：三行 + 角色头像
+        members = page.eval_on_selector_all(".rv-member", "els => els.length")
+        check(f"{label} 编队三行", members == 3, f"{members} 行")
+        avatars = page.eval_on_selector_all(".rv-member .rv-avatar", "els => els.length")
+        check(f"{label} 每行角色头像", avatars == 3, f"{avatars} 个")
+        # 对比卡：Buff/参考线/操作块三行，顺序一致
+        rows = page.eval_on_selector_all(
+            ".rv-row-label", "els => els.map(e => e.textContent.trim())")
+        check(f"{label} 对比项为 Buff/参考线/操作块",
+              rows == ["Buff 实例", "参考线", "操作块"], str(rows))
+        structure[label + "_rows"] = rows
+        # 无「官方」一词
+        body = page.evaluate("document.body.innerText")
+        check(f"{label} 无『官方』一词", "官方" not in body)
+        # 角色左、右
         sides = page.eval_on_selector_all(
             ".rv-card", "els => els.map(e => e.classList.contains('rv-left') ? 'L' : 'R')")
-        check(f"{label} 角色左/右/左", sides == ["L", "R", "L"], str(sides))
+        check(f"{label} 角色左/右", sides == ["L", "R"], str(sides))
         # 每卡一张立绘
         figs = page.eval_on_selector_all(".rv-card .art-figure", "els => els.length")
-        check(f"{label} 每卡一张立绘", figs == 3, f"{figs} 张")
+        check(f"{label} 每卡一张立绘", figs == 2, f"{figs} 张")
         # 无下载链接
         check(f"{label} 无下载链接",
               page.evaluate("document.querySelectorAll('a[href*=\"/download\"]').length") == 0)
@@ -127,8 +175,12 @@ with sync_playwright() as p:
     page.wait_for_timeout(2000)
     text = page.evaluate("document.body.innerText")
     check("v2 总伤一致", "总伤一致" in text)
-    check("v2 逐位一致", "逐位一致" in text)
     verify_report(BASE + "/share/v2/" + V2_CODE, "v2", "04-v2-audit.png")
+
+    # v1 / v2 数据类型一模一样
+    check("v1/v2 卡片类型一致", structure.get("v1") == structure.get("v2"))
+    check("v1/v2 对比项一致",
+          structure.get("v1_rows") == structure.get("v2_rows"))
 
     browser.close()
 

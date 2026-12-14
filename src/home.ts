@@ -29,9 +29,10 @@ import {
     ART_CSS,
     ART_PAINT_SCRIPT,
     artFigure,
+    avatarUrl,
     paletteAttr,
     portraitNames,
-    portraitUrl,
+    randomPortraitNames,
 } from "./portrait-art.ts"
 
 /** 每个广场展示的卡片数 */
@@ -228,17 +229,20 @@ const renderCard = (project: HomeProject): string => {
             : "",
     ].filter(Boolean).join("")
 
-    const leadPortrait = portraitUrl(portraitNames(project.names, 1)[0] ?? "")
+    const memberAvatars = portraitNames(project.names, 3)
+    const avatars = memberAvatars.length
+        ? `<span class="card-avatars" aria-hidden="true">${
+            memberAvatars.map((name) =>
+                `<img class="card-avatar" src="${avatarUrl(name)}" alt="" loading="lazy">`
+            ).join("")
+        }</span>`
+        : ""
     return `<a class="card pop" href="${project.reportHref}"${
         paletteAttr(project.names)
     } aria-label="打开 ${
         escapeHtml(project.title)
     } 的转换报告">
-  ${
-        leadPortrait
-            ? `<img class="card-portrait" src="${leadPortrait}" alt="" loading="lazy" aria-hidden="true">`
-            : ""
-    }
+  ${avatars}
   <span class="card-art-edge" aria-hidden="true"></span>
   <header class="card-head">
     <span class="card-order">${escapeHtml(project.order)}</span>
@@ -264,7 +268,7 @@ const renderCard = (project: HomeProject): string => {
 </a>`
 }
 
-const layout = (title: string, body: string): string =>
+const layout = (title: string, body: string, bodyAttrs = ""): string =>
     `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -274,7 +278,7 @@ const layout = (title: string, body: string): string =>
 <title>${escapeHtml(title)}</title>
 <style>${STYLES}\n${ART_CSS}</style>
 </head>
-<body id="top">
+<body id="top"${bodyAttrs}>
 ${body}
 </body>
 </html>`
@@ -327,6 +331,8 @@ export interface RenderHomeInput {
     total?: number | null
     error?: string
     v2Error?: string
+    /** 首页背景叠底的两个随机角色；不传则每次渲染随机抽取 */
+    bgNames?: string[]
 }
 
 /** 渲染首页：v1 / v2 两个广场，无使用截图 */
@@ -336,13 +342,14 @@ export const renderHomePage = (input: RenderHomeInput): string => {
     const v1Total = input.v1Total ?? input.total ?? null
     const v2Total = input.v2Total ?? null
 
-    // 两个广场的一号位主 C：左下角放 v1 主 C，右下角放 v2 主 C
-    const v1LeadName = portraitNames(v1Projects[0]?.names ?? [], 1)[0] ?? ""
-    const v2LeadName = portraitNames(v2Projects[0]?.names ?? [], 1)[0] ?? ""
-    // 整页背景：左下 v1 主 C、右下 v2 主 C；--p1=v1 主C主题色，--p2=v2 主C主题色
-    const canvas = `<div class="canvas-art"${paletteAttr([v1LeadName, v2LeadName], 2)} aria-hidden="true">
-  ${artFigure(v1LeadName, "bottom-left")}
-  ${artFigure(v2LeadName, "bottom-right")}
+    // 背景两个角色：每次渲染从全部角色里随机抽两个（测试可用 bgNames 固定），
+    // 主题色 --p1/--p2 由前端 canvas 从这两张立绘实时算出，按钮/标题自动跟随。
+    const bgPair = input.bgNames?.length ? input.bgNames : randomPortraitNames(2)
+    const bgLeft = bgPair[0] ?? ""
+    const bgRight = bgPair[1] ?? bgLeft
+    const canvas = `<div class="canvas-art"${paletteAttr([bgLeft, bgRight], 2)} aria-hidden="true">
+  ${artFigure(bgLeft, "bottom-left")}
+  ${artFigure(bgRight, "bottom-right")}
   <span class="canvas-wash"></span>
   <span class="canvas-grid"></span>
 </div>`
@@ -409,7 +416,7 @@ ${renderPlaza("v2", v2Projects, v2Total, input.v2Error)}
     </article>
     <article class="endpoint-card pop">
       <h3 class="endpoint-name"><span class="endpoint-method">GET</span>/share/{code}/download</h3>
-      <p>v1 走四阶段转换；v2 走 <code>/share/v2/{code}__{tier}/download</code>，把官方工程适配成最新版椰果工程并把时序排轴转成操作块。</p>
+      <p>v1 走四阶段转换；v2 走 <code>/share/v2/{code}__{tier}/download</code>，把鸣潮屋工程适配成最新版椰果工程并把时序排轴转成操作块。</p>
     </article>
   </div>
 </section>
@@ -421,7 +428,12 @@ ${renderPlaza("v2", v2Projects, v2Total, input.v2Error)}
 </footer>
 <script>${ART_PAINT_SCRIPT}</script>`
 
-    return layout("椰果工坊 · 鸣算屋转接器", body)
+    // body 也挂上随机角色的取色作用域，使 hero 标题/按钮继承 --p1/--p2（不再用兜底色）
+    return layout(
+        "椰果工坊 · 鸣算屋转接器",
+        body,
+        paletteAttr(bgPair, 2),
+    )
 }
 
 /** 报告页路径：`/share/v2/{code}__{tier}` / `/share/{code}` */
@@ -565,7 +577,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
 a { color: inherit; text-decoration: none; }
 code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb, var(--ink) 6%, transparent); padding: .1em .38em; border-radius: 4px; }
 
-.nav { position: fixed; inset: 0 0 auto; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 24px; height: var(--nav-h); padding: 0 clamp(20px, 6vw, 64px); background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: saturate(180%) blur(12px); border-bottom: 1px solid var(--rule); }
+.nav { position: fixed; inset: 0 0 auto; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 24px; height: var(--nav-h); padding: 0 clamp(20px, 6vw, 64px); background: var(--paper); box-shadow: 0 6px 24px -18px rgba(0, 0, 0, .4); border-bottom: 1px solid var(--rule); }
 @supports (animation-timeline: scroll()) { .nav { animation: nav-flip 1ms steps(1, end) both; animation-timeline: scroll(root block); animation-range: 0 80px; } }
 @keyframes nav-flip { from { opacity: 0; pointer-events: none; } to { opacity: 1; pointer-events: auto; } }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; letter-spacing: .04em; font-weight: 600; }
@@ -604,7 +616,7 @@ code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb
 .page { max-width: 1152px; margin: 0 auto; padding: 0 24px 96px; }
 .plaza { margin-bottom: clamp(56px, 8vw, 88px); }
 .plaza-head { position: sticky; top: var(--nav-h); z-index: 15; margin-bottom: 28px; container-type: scroll-state; }
-.plaza-head-inner { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 10px 18px 11px; background: color-mix(in srgb, var(--paper) 94%, transparent); backdrop-filter: saturate(180%) blur(10px); border-bottom: 1px solid var(--ink); transition: background .2s ease, border-color .2s ease; }
+.plaza-head-inner { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 10px 18px 11px; background: var(--paper); border-bottom: 1px solid var(--ink); box-shadow: 0 10px 24px -20px rgba(0, 0, 0, .55); transition: background .2s ease, border-color .2s ease; }
 .plaza-title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .plaza-badge { font: 700 11px/1 var(--mono); padding: 4px 8px; border-radius: 4px; color: var(--on-accent); }
 .plaza-badge.v1 { background: var(--accent); }
@@ -612,7 +624,7 @@ code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb
 .plaza-head h2 { margin: 0; font-size: clamp(24px, 3vw, 32px); font-weight: 600; letter-spacing: -.01em; }
 .plaza-site { font: 12px var(--sans); color: var(--muted, var(--ink-3)); border-bottom: 1px solid var(--rule); }
 .section-label { font-family: var(--sans); font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--ink-3); }
-@container scroll-state(stuck: top) { .plaza-head-inner { background: color-mix(in srgb, var(--paper) 86%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--rule)); } .plaza-head h2 { color: var(--accent-strong); } }
+@container scroll-state(stuck: top) { .plaza-head-inner { background: var(--paper); border-bottom-color: var(--accent); box-shadow: 0 14px 28px -18px rgba(0, 0, 0, .7); } .plaza-head h2 { color: var(--accent-strong); } }
 
 .notice { margin: 0 0 24px; padding: 14px 18px; border-left: 3px solid var(--accent-2); background: color-mix(in srgb, var(--accent-2) 8%, transparent); font-size: 15px; color: var(--ink-2); }
 .notice strong { color: var(--ink); margin-right: .5em; }
@@ -661,12 +673,19 @@ code { font-family: var(--mono); font-size: .86em; background: color-mix(in srgb
 .plaza-badge.v1 { background: var(--p1, var(--accent)); }
 .plaza-badge.v2 { background: var(--p2, var(--accent-2)); }
 
-/* 卡片：全队取色渐变描边（一号位主色 p1 → 辅色 p2/p3） + 主 C 立绘角标 */
+/* 卡片：全队取色渐变描边（一号位主色 p1 → 辅色 p2/p3） + 右上角三角色头像 */
 .card { position: relative; overflow: hidden; }
 .card-art-edge { position: absolute; inset: 0 auto 0 0; width: 4px; background: linear-gradient(180deg, var(--p1, var(--accent)), var(--p2, var(--accent-2)), var(--p3, var(--accent))); opacity: .9; transition: width .2s ease; }
 .card:hover .card-art-edge { width: 6px; }
-.card-portrait { position: absolute; top: 6px; right: 10px; width: 72px; height: 72px; object-fit: contain; object-position: top center; opacity: .5; filter: saturate(1.15); transition: opacity .2s ease; pointer-events: none; -webkit-mask-image: linear-gradient(180deg,#000 45%,transparent 92%); mask-image: linear-gradient(180deg,#000 45%,transparent 92%); }
-.card:hover .card-portrait { opacity: .72; }
-.card-head { padding-right: 60px; }
-.card:first-child .card-portrait { width: 92px; height: 92px; }
+.card-avatars { position: absolute; top: 12px; right: 12px; display: flex; align-items: center; pointer-events: none; z-index: 2; transition: transform .2s ease; }
+.card:hover .card-avatars { transform: translateY(-2px); }
+.card-avatar { width: 42px; height: 42px; flex: none; border-radius: 50%; object-fit: cover; object-position: center 16%; background: var(--paper-2); border: 2px solid var(--paper-2); box-shadow: 0 2px 9px rgba(0, 0, 0, .22); }
+.card-avatar:nth-child(1) { z-index: 3; }
+.card-avatar:nth-child(2) { z-index: 2; margin-left: -9px; }
+.card-avatar:nth-child(3) { z-index: 1; margin-left: -9px; }
+.card-head { padding-right: 126px; }
+.card:first-child .card-avatar { width: 54px; height: 54px; }
+.card:first-child .card-avatar:nth-child(2),
+.card:first-child .card-avatar:nth-child(3) { margin-left: -12px; }
+.card:first-child .card-head { padding-right: 158px; }
 `

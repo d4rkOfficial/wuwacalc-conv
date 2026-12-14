@@ -1,9 +1,10 @@
 /**
- * v2 转换验收报告：把 v2 官方工程（经本转接器适配）喂给椰果工具箱引擎，
- * 与 v2 官方目录声明的总伤逐位对比，证明「转换成功 / 总伤一致 / 数据一致」。
+ * v2 转换验收报告：把 v2 鸣算屋工程（经本转接器适配）喂给椰果工具箱引擎，
+ * 与 v2 目录声明的总伤逐位对比，证明「转换成功 / 总伤一致 / 数据一致」。
  *
- * 数据一致性来源：v2 官方工程本身就是椰果工程，seed 自带 charInfo/weaponInfo，
- * 引擎算出的总伤与官方 catalog 的 total 完全一致（实测 MC-23GLXE 逐位相等）。
+ * 数据一致性来源：v2 工程本身就是椰果工程，seed 自带 charInfo/weaponInfo，
+ * 引擎算出的总伤与目录 total 完全一致（实测 MC-23GLXE 逐位相等）。
+ * 页面文案不含「官方」一词，来源统一写作「鸣潮屋」。
  */
 
 import { measureCoconut } from "../engines/coconut/measure.ts"
@@ -14,8 +15,7 @@ import { errorResponse } from "./http.ts"
 import type { Bindings } from "./http.ts"
 import type { WuwaV2Catalog, WuwaV2InputsFile } from "./wuwacalc-v2-types.ts"
 import { fetchV2Inputs } from "./wuwacalc-v2.ts"
-import { portraitNames } from "./portrait-art.ts"
-import { renderReportView, type ReportRow } from "./report-view.ts"
+import { renderReportView, type ReportCompareRow, type ReportTeamMember } from "./report-view.ts"
 
 export const V2_REPORT_PATTERN = /^\/share\/v2\/([^/]+)$/
 
@@ -96,50 +96,41 @@ const render = (input: {
     code: string
     tier: string
     title: string
-    names?: string[]
+    team: ReportTeamMember[]
     official: number | null
     coconut: number
     rel: number
     entries: number
+    refLines: number
     opBlocks: number
     damageBlocks: number
     buffs: number
     ok: boolean
 }): string => {
     const relPct = (input.rel * 100).toFixed(4)
-    const names = portraitNames(input.names ?? [], 3)
+    const roster = input.team
+    const names = roster.map((member) => member.name)
     const pick = (i: number): string =>
         names[i] ?? names[0] ?? ""
-    const cardNames: [string, string, string] = [pick(0), pick(1), pick(2)]
+    const cardNames: [string, string] = [pick(0), pick(1)]
 
-    const consistency: ReportRow[] = [
+    // 对比卡：转换结果三项，字段与顺序与 v1 完全一致
+    const compare: ReportCompareRow[] = [
         {
-            label: "官方总伤",
-            value: fmt(input.official ?? 0),
-            note: "catalog.json 声明",
+            label: "Buff 实例",
+            value: `${input.buffs} 个`,
+            note: "随工程适配",
         },
         {
-            label: "引擎实算总伤",
-            value: fmt(input.coconut),
-            note: "转换后工程 · 椰果引擎",
+            label: "参考线",
+            value: `${input.refLines} 条`,
+            note: "原时间线保留",
         },
         {
-            label: "总伤偏差",
-            value: `${relPct}%`,
-            note: input.ok ? "逐位一致" : "超出容差",
-            ok: input.ok,
+            label: "操作块",
+            value: `${input.opBlocks} 个`,
+            note: "按键反查 · 不改伤害",
         },
-        {
-            label: "伤害条目",
-            value: String(input.entries),
-            note: "完整转换",
-        },
-    ]
-    const stats: ReportRow[] = [
-        { label: "操作块（ref→op）", value: String(input.opBlocks), note: "按键反查 · 不改伤害" },
-        { label: "伤害块", value: String(input.damageBlocks) },
-        { label: "Buff 实例", value: String(input.buffs), note: "随官方工程" },
-        { label: "伤害条目", value: String(input.entries) },
     ]
 
     return renderReportView({
@@ -150,16 +141,15 @@ const render = (input: {
         meta: [
             `v2 分享码 <code>${esc(input.code)}</code>`,
             `档位 <code>${esc(input.tier)}</code>`,
-            "官方工程经转接器适配后由椰果引擎实算复核",
+            "鸣潮屋工程经转接器适配后由椰果工具箱实算复核",
         ],
-        team: names.map((name) => ({ name })),
+        team: input.team,
         verdictLabel: input.ok ? "总伤一致" : "总伤有偏差",
         verdictOk: input.ok,
-        verdictHeadline: `椰果引擎实算 ${fmt(input.coconut)} vs 官方 ${
+        verdictHeadline: `椰果工具箱实算 ${fmt(input.coconut)} vs 鸣潮屋 ${
             fmt(input.official ?? 0)
         }（偏差 ${relPct}%）`,
-        consistency,
-        stats,
+        compare,
         cardNames,
     })
 }
@@ -177,9 +167,33 @@ export const handleV2Report = async (
     if (!converted.ok) return converted.response
 
     const title = converted.title
-    const names = (converted.file.project?.team ?? [])
-        .map((slot: any) => slot?.character)
-        .filter((name: unknown): name is string => typeof name === "string" && !!name)
+    // 编队详情：优先从目录 tier.team 取武器与链阶配装（与 v1 报告结构一致）
+    const team: ReportTeamMember[] = (() => {
+        const fromCatalog = catalogRes.ok
+            ? (catalogRes.data.schemes ?? [])
+                .find((s) => s.code === ref.code)
+                ?.tiers?.find((t) => t.key === `${ref.code}/${ref.tier || "base"}`)
+                ?.team ?? []
+            : []
+        const gearOf = (m: (typeof fromCatalog)[number]) => {
+            const parts: string[] = []
+            if (m.chain) parts.push("链 " + m.chain)
+            if (m.refinement) parts.push("精 " + m.refinement)
+            return parts.join(" · ") || undefined
+        }
+        if (fromCatalog.length) {
+            return fromCatalog.map((m) => ({
+                name: m.name ?? "",
+                weapon: m.weapon || undefined,
+                detail: gearOf(m),
+            })).filter((m) => !!m.name)
+        }
+        // 目录缺队伍时退回工程里的角色名（无配装）
+        return (converted.file.project?.team ?? [])
+            .map((slot: any) => ({ name: String(slot?.character ?? "") }))
+            .filter((m: ReportTeamMember) => !!m.name)
+    })()
+    const names = team.map((m) => m.name)
     const official = catalogRes.ok
         ? officialTotalOf(catalogRes.data, ref.code, ref.tier)
         : null
@@ -205,11 +219,12 @@ export const handleV2Report = async (
         code: ref.code,
         tier: ref.tier,
         title,
-        names,
+        team,
         official,
         coconut,
         rel,
         entries,
+        refLines: converted.stats.refLines,
         opBlocks: converted.stats.opBlocks,
         damageBlocks: converted.stats.damageBlocks,
         buffs: converted.stats.buffs,

@@ -81,16 +81,22 @@ Deno.test("转换报告：双引擎对比能逐技能定位乘区差异", async 
     )
     assertStringIncludes(report.markdown, "### 逐技能")
     const html = renderProjectReportHtml(report)
-    // 新报告页：与 v2 完全一致的三卡片设计
+    // 新报告页：与 v2 完全一致的两类卡片（编队详情 + 对比）
     assertStringIncludes(html, "编队详情")
-    assertStringIncludes(html, "一致性")
-    assertStringIncludes(html, "统计明细")
+    assertStringIncludes(html, "鸣潮屋和椰果工具箱对比")
     assertStringIncludes(html, "总伤一致")
-    assertStringIncludes(html, "逐技能")
+    // 对比卡：转换结果三项，两边字段一致
+    assertStringIncludes(html, "Buff 实例")
+    assertStringIncludes(html, "参考线")
+    assertStringIncludes(html, "操作块")
+    // 编队详情：角色头像
+    assertStringIncludes(html, "rv-avatar")
+    // 报告页不出现「官方」一词
+    assert(!html.includes("官方"), "详情页不应出现『官方』")
     // 总伤对比数值确实出现在报告里
     assertStringIncludes(html, engine.total.wuwa.toFixed(2))
     assertStringIncludes(html, engine.total.coconut.toFixed(2))
-    // 三张卡片各带一个角色的取色作用域
+    // 两张卡片各带一个角色的取色作用域（页面 + 两卡）
     assert((html.match(/data-palette=/g) ?? []).length >= 3)
     // 新设计不含下载链接
     assert(!html.includes("/download"), "报告页不应有下载链接")
@@ -159,6 +165,7 @@ Deno.test("转换报告：逐条目 Buff 与乘区汇总", () => {
     assertStringIncludes(report.markdown, "增伤")
     const html = renderProjectReportHtml(report)
     assertStringIncludes(html, "测试方案")
-    assertStringIncludes(html, "测试增伤")
+    // 新报告页：对比卡展示 Buff 实例数量（而非逐条 Buff 名）
+    assertStringIncludes(html, "Buff 实例")
     assert(html.includes("MC-TEST"))
 })
