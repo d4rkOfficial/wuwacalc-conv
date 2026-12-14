@@ -143,7 +143,7 @@ const chainLevelOf = (buff: UpstreamBuff, id: string): number => {
  * | 归属 | 门 | 归档到 |
  * | --- | --- | --- |
  * | 角色本体 / 共鸣链（`pk_` / `tb_` / `characterTemplate`） | `chains: [{ charIdx, min }]` | `角色名本体`（`min = 0`）或 `角色名X链` |
- * | 武器（`weapon_fx_` / `weapon_team_fx_` / 带 `weaponId`） | `refinements: [{ charIdx, min: 0 }]` | `角色名的武器名` |
+ * | 武器（`weapon_fx_` / `weapon_team_fx_` / 带 `weaponId`） | `refinements: [{ charIdx, min: 1 }]` | `角色名的武器名` |
  *
  * 「本体」用 0 链表达是工具箱自己的口径（`condition.ts` 的 `withOwnerBodyGate`）：
  * 链 = 角色共鸣链，0 链即本体，且 `≥0 链` 恒成立，不会把效果挡掉。
@@ -159,7 +159,10 @@ const ownerGateOf = (
     const owner = ownerSlotOf(buff, id, ownerIndex)
     if (owner < 0) return undefined
 
-    if (kind === "weapon") return { refinements: [{ charIdx: owner, min: 0 }] }
+    // 精炼门下限取 1（而不是 0）：工具箱 `normalizeRule` 只接受 `min >= 1` 的阶规则，
+    // 写 0 会在导入时被丢弃，链/阶对比因此判成「无生效的武器精炼条件」。
+    // 武器精炼恒 ≥ 1，`≥1 阶` 与「任意阶」等价，不会挡掉效果。
+    if (kind === "weapon") return { refinements: [{ charIdx: owner, min: 1 }] }
 
     // 档位 = max(名字/templateKey 里写的链档, 效果上写的 minResonance 门槛)。
     // `minResonance` 取**所有效果里最小**的那个：只要有一段不受链约束，

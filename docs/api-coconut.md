@@ -23,7 +23,7 @@
 | v1 | `GET /api/public/projects` | `GET /share/{code}/download` | `GET /share/{code}` |
 | v2 | `GET /api/v2/projects` | `GET /share/v2/{code}__{tier}/download` | `GET /share/v2/{code}__{tier}` |
 
-v1 与 v2 工程结构不同：v1 详情经四阶段转换合成椰果工程（`version=4`，工具箱导入时迁移到 v11）；v2 官方 `project.json` 本身即椰果工程（`version=7`），下载侧只做信封适配与伤害类型回填，排轴全部保留参考线（不生成操作块），信封版本保持不变。v2 验收报告在服务端用椰果引擎实算总伤并与官方目录 `total` 逐位对比。
+v1 与 v2 工程结构不同：v1 详情经四阶段转换合成椰果工程（`version=4`，工具箱导入时迁移到 v11）；v2 官方 `project.json` 本身即椰果工程（`version=7`），下载侧只做信封适配与伤害类型回填，排轴全部保留参考线（不生成操作块），信封版本保持不变。鸣算屋的多档链阶（v1 `summary.configVariants` / v2 目录多档 tier）会写进 `project.comparison`，导入后链/阶对比自带这些变体。v2 验收报告在服务端用椰果引擎实算总伤并与官方目录 `total` 逐位对比。
 
 ## 最小集
 

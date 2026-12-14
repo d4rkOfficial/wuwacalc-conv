@@ -265,6 +265,47 @@ Deno.test("汇总：没有全队 0+1 变体时保持主配置", () => {
     })
 })
 
+Deno.test("汇总：鸣算屋多档链阶变体写进 project.comparison", () => {
+    const multi: ConvertProjectInput = {
+        ...detail,
+        summary: {
+            configVariants: [
+                { memberConfigs: ["3+1", "0+1", "5+1"] },
+                { memberConfigs: ["0+1", "0+1", "0+1"] },
+                { memberConfigs: ["6+5", "6+5", "6+5"] },
+            ],
+        },
+    }
+
+    const { project } = convertWuwaCalcProjectToCoconutProjectFile(
+        multi,
+        tables,
+    )
+
+    // 导入工具箱后「链/阶对比」直接带上这些变体
+    assertEquals(project.comparison, [
+        { chains: [3, 0, 5], refinements: [1, 1, 1] },
+        { chains: [0, 0, 0], refinements: [1, 1, 1] },
+        { chains: [6, 6, 6], refinements: [5, 5, 5] },
+    ])
+})
+
+Deno.test("汇总：只有单档配置时不写 comparison", () => {
+    const single: ConvertProjectInput = {
+        ...detail,
+        summary: {
+            configVariants: [{ memberConfigs: ["3+1", "0+1", "5+1"] }],
+        },
+    }
+
+    const { project } = convertWuwaCalcProjectToCoconutProjectFile(
+        single,
+        tables,
+    )
+
+    assertEquals(project.comparison, undefined)
+})
+
 Deno.test("汇总：排轴与拉表已落地，无轴数据时给空结构而不是 null", () => {
     const { project } = convertWuwaCalcProjectToCoconutProjectFile(
         detail,
@@ -2316,9 +2357,9 @@ Deno.test("拉表：buff 带上「参考本体 / 参考武器 / 参考某人共�
     assertEquals(gateOf("pk_0_qingxiao_c4_team_atk·"), {
         chains: [{ charIdx: 0, min: 4 }],
     })
-    // 武器 → 精炼门（落「角色名的武器名」目录）
+    // 武器 → 精炼门（落「角色名的武器名」目录）；下限取 1（工具箱会丢弃 min 0 的阶规则）
     assertEquals(gateOf("weapon_fx_21050076_2_0·"), {
-        refinements: [{ charIdx: 0, min: 0 }],
+        refinements: [{ charIdx: 0, min: 1 }],
     })
 })
 

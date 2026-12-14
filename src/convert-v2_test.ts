@@ -383,6 +383,108 @@ Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线全部回
     deepStrictEqual(buff.rules, [{ kind: "chain", charIdx: 0, min: 4 }])
 })
 
+// ── 链/阶对比变体 ────────────────────────────────────────────────────────────
+
+Deno.test("v2 工程适配：目录多档 tier 写进 project.comparison", () => {
+    const file = {
+        version: 7,
+        exportedAt: 1,
+        project: {
+            id: "MC-AAAAAA",
+            name: "方案 A",
+            createdAt: 1,
+            version: 7,
+            team: [],
+            buffs: [],
+            phases: {
+                team: { locked: true, data: null },
+                timeline: { locked: true, data: timeline },
+                calculation: { locked: true, data: {} },
+                config: { locked: true, data: null },
+            },
+        },
+    }
+    const comparison = [
+        { chains: [0, 0, 0], refinements: [1, 1, 1] },
+        { chains: [6, 0, 0], refinements: [5, 1, 1] },
+    ]
+    const result = convertV2Project(file as never, { comparison })
+    assertEquals(result.file.project.comparison, comparison)
+
+    // 只有一个点时不写（对比至少要两个配置）
+    const single = convertV2Project(file as never, {
+        comparison: comparison.slice(0, 1),
+    })
+    strictEqual(single.file.project.comparison, undefined)
+})
+
+Deno.test("v2 工程适配：带对比变体时给武器 buff 补精炼门，不改数值", () => {
+    const file = {
+        version: 7,
+        exportedAt: 1,
+        project: {
+            id: "MC-AAAAAA",
+            name: "方案 A",
+            createdAt: 1,
+            version: 7,
+            team: [],
+            buffs: [],
+            phases: {
+                team: { locked: true, data: null },
+                timeline: { locked: true, data: timeline },
+                calculation: {
+                    locked: true,
+                    data: {
+                        buffSets: [
+                            {
+                                id: "weapon_fx_21020096_0_0·bonusDmg",
+                                name: "[武器] 千仞无枝·全属性增伤",
+                                scope: [0],
+                                zones: [{ zoneId: "bonusDmg", value: 12 }],
+                            },
+                            {
+                                id: "tb_0_foo·bonusDmg",
+                                name: "角色增伤",
+                                scope: [0],
+                                rules: [{ kind: "chain", charIdx: 0, min: 0 }],
+                                zones: [{ zoneId: "bonusDmg", value: 10 }],
+                            },
+                        ],
+                    },
+                },
+                config: { locked: true, data: null },
+            },
+        },
+    }
+    const comparison = [
+        { chains: [0, 0, 0], refinements: [1, 1, 1] },
+        { chains: [6, 0, 0], refinements: [5, 1, 1] },
+    ]
+    const result = convertV2Project(file as never, { comparison })
+    const buffs = (result.file.project.phases.calculation.data as any)
+        .buffSets as any[]
+    const weapon = buffs.find((buff) => buff.id.startsWith("weapon_"))
+    // 补一条恒成立的阶规则（min 1），数值不变
+    deepStrictEqual(weapon.rules, [
+        { kind: "refinement", charIdx: 0, min: 1 },
+    ])
+    deepStrictEqual(weapon.zones, [{ zoneId: "bonusDmg", value: 12 }])
+    // 链规则原样保留
+    deepStrictEqual(
+        buffs.find((buff) => buff.id.startsWith("tb_")).rules,
+        [{ kind: "chain", charIdx: 0, min: 0 }],
+    )
+
+    // 没有对比变体（或只有 1 个）时不补任何规则
+    const plain = convertV2Project(file as never, {})
+    const plainBuffs = (plain.file.project.phases.calculation.data as any)
+        .buffSets as any[]
+    strictEqual(
+        plainBuffs.find((buff) => buff.id.startsWith("weapon_")).rules,
+        undefined,
+    )
+})
+
 // ── 验收报告 GameData 组装 ────────────────────────────────────────────────────
 
 Deno.test("v2 报告：武器副属性用 subStat 驼峰字段（否则总伤偏差 13%）", () => {

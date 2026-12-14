@@ -21,6 +21,7 @@ import { convertCalculationPhase } from "./calculation.ts"
 import { convertConfigPhase } from "./config.ts"
 import { convertTeamPhase } from "./team.ts"
 import { convertTimelinePhase, ratioBaseTypes } from "./timeline.ts"
+import { comparisonPointsOfMemberConfigs } from "./comparison.ts"
 import {
     resolveDamageTypesForHit,
     type WorkshopDamageTypeTable,
@@ -222,6 +223,10 @@ export const buildCoconutProjectFile = (
     // 类型缺口的最后一道补写（工坊 info 传进来时才会生效）
     applyDamageTypeFallbacks(parts, options.workshopDamageTypes)
     const { team, timeline, calculation, config } = parts
+    // 链/阶对比变体：鸣算屋的多档配置（如 0+1 / 6+5）带进工具箱的「链/阶对比」
+    const comparison = comparisonPointsOfMemberConfigs(
+        detail.summary?.configVariants,
+    )
 
     return {
         version: COCONUT_PROJECT_FILE_VERSION,
@@ -250,6 +255,7 @@ export const buildCoconutProjectFile = (
                 config,
             },
             analysis: { timings: timeline.timings },
+            ...(comparison.length >= 2 ? { comparison } : {}),
         },
     }
 }

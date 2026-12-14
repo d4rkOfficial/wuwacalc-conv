@@ -329,14 +329,14 @@ else  // 'stack'
 | --- | --- |
 | `condition.chains: [{ charIdx, min: 0 }]` | `角色名本体` |
 | `condition.chains: [{ charIdx, min: N }]` | `角色名N链` |
-| `condition.refinements: [{ charIdx, min }]` | `角色名的武器名`（按角色 + 武器分，不按阶数） |
+| `condition.refinements: [{ charIdx, min: 1 }]` | `角色名的武器名`（按角色 + 武器分，不按阶数） |
 
 所以每条产物 buff 都要把「它是谁的、哪一档」写进门里：
 
 | 上游 | 门 |
 | --- | --- |
 | `pk_…` / `tb_…` / `sourceTag: 'characterTemplate'`（角色本体） | `chains: [{ charIdx: 站位, min: 链档 }]` |
-| `weapon_fx_…` / `weapon_team_fx_…` / 带 `weaponId`（武器） | `refinements: [{ charIdx: 站位, min: 0 }]` |
+| `weapon_fx_…` / `weapon_team_fx_…` / 带 `weaponId`（武器） | `refinements: [{ charIdx: 站位, min: 1 }]` |
 | 声骸 / 套装（`echo_…`） | 不加门（工具箱按名字数字归并） |
 
 - 站位：成员级 buff 用 `ownerIndex`；队伍级用 `sourceMemberIndex`，再退到 id 前缀
@@ -348,6 +348,27 @@ else  // 'stack'
   （尤诺「苍白死光的祝颂」里那段 `minResonance: 2` 只是本体 buff 的一部分）；
 - `min: 0` 也是工具箱自己的口径（`condition.ts` 的 `withOwnerBodyGate`）：链 = 角色共鸣链，
   0 链即本体，`≥0 链` 恒成立，不会把效果挡掉。
+- **精炼门必须写 `min: 1`**：工具箱 `normalizeRule` 对阶规则只接受 `min >= 1`，写 0 会在
+  v10→v11 迁移时被丢弃；精炼恒 ≥ 1，`≥1 阶` 与「任意阶」等价，不改变数值。
+
+### 1.10 对比变体（`project.comparison`）
+
+工具箱的「链/阶对比」把 `project.comparison` 当作初始配置列表（元素为
+`{ chains: number[]; refinements: number[] }`，全队 3 站位的链 / 精炼）。
+鸣算屋的两套多档配置都带进来：
+
+| 来源 | 读取 | 落点 |
+| --- | --- | --- |
+| v1 `summary.configVariants[].memberConfigs`（`["6+5","0+1","0+1"]`） | `comparisonPointsOfMemberConfigs()` | `project.comparison` |
+| v2 目录 `scheme.tiers[].team[].chain/refinement` | `comparisonPointsOfTiers()` | `project.comparison`（下载端点传入） |
+
+- 站位不足 3 个补 `0 链 / 1 精炼`；同一组链阶去重、保持首次出现顺序；解析不了的整条跳过；
+- **至少 2 个点才写**（1 个点的「对比」没有意义）；
+- 工具箱的对比入口要求工程里同时有生效的链条件与阶条件 buff：v1 的武器门已改成
+  `min: 1`；v2 官方工程把武器精炼折进数值、没有阶规则，带对比变体时给武器 buff
+  补一条恒成立的 `精炼 ≥ 1` 规则，否则对比入口会被禁用；
+- 鸣算屋的武器效果按所选档位折成固定值，对比里改精炼不会重算武器被动数值
+  （链规则会正常生效）。
 
 ---
 

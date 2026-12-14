@@ -32,6 +32,7 @@ import {
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
 import { fetchWorkshopDamageTypes } from "./workshop-damage-types.ts"
 import { ratioBaseTypes } from "./convert-project/timeline.ts"
+import type { ComparisonPoint } from "./convert-project/comparison.ts"
 import {
     resolveDamageTypesForHit,
     type WorkshopDamageTypeTable,
@@ -187,6 +188,70 @@ export const injectDamageTypes = (
     return changed ? { ...tl, damageBlocks } : tl
 }
 
+/** 武器 / 武器被动 buff（v2 官方工程 id 形态） */
+const isWeaponBuff = (buff: Record<string, unknown>): boolean =>
+    /^(?:weapon_|panel_\d+_weapon_)/.test(String(buff.id ?? "")) ||
+    String(buff.name ?? "").startsWith("[武器")
+
+/** 武器 buff 的归属站位：优先单站位 scope，识别不了退到 0 */
+const weaponOwnerSlot = (buff: Record<string, unknown>): number => {
+    const scope = buff.scope
+    if (Array.isArray(scope) && scope.length === 1) {
+        const slot = Number(scope[0])
+        if (Number.isInteger(slot) && slot >= 0 && slot < 3) return slot
+    }
+    return 0
+}
+
+/**
+ * 给 v2 工程补「精炼门」标记，让工具箱的链/阶对比可用。
+ *
+ * 官方工程把武器精炼效果直接折进数值，buff 上没有 refinement 规则；而工具箱的
+ * 对比资格要求同时存在链条件与阶条件 buff（mounted）。这里给武器 buff 补一条
+ * `min: 1`（精炼恒 ≥ 1，恒成立），让条件系统认得出「这是阶条件」，不改任何数值。
+ * 已有 refinement 规则时不补。
+ */
+export const ensureComparisonRefinementRules = (
+    project: WuwaV2Project,
+): void => {
+    const calc = project.phases?.calculation?.data as {
+        buffSets?: unknown[]
+    } | null
+    const lists = [calc?.buffSets, project.buffs]
+        .filter((list): list is unknown[] => Array.isArray(list))
+    const hasRefinement = lists.some((list) =>
+        list.some((buff) => {
+            const rules = (buff as { rules?: unknown } | null)?.rules
+            return Array.isArray(rules) &&
+                rules.some((rule) =>
+                    (rule as { kind?: unknown } | null)?.kind === "refinement"
+                )
+        })
+    )
+    if (hasRefinement) return
+    for (const list of lists) {
+        for (const item of list) {
+            if (!item || typeof item !== "object") continue
+            const buff = item as Record<string, unknown>
+            if (!isWeaponBuff(buff)) continue
+            const rules = Array.isArray(buff.rules)
+                ? [...(buff.rules as unknown[])]
+                : []
+            if (
+                rules.some((rule) =>
+                    (rule as { kind?: unknown } | null)?.kind === "refinement"
+                )
+            ) continue
+            rules.push({
+                kind: "refinement",
+                charIdx: weaponOwnerSlot(buff),
+                min: 1,
+            })
+            buff.rules = rules
+        }
+    }
+}
+
 /**
  * 把 v2 官方 buff 的 `rules`（最新版工具箱条件格式）派生出内嵌复核引擎读的 `condition`。
  *
@@ -241,9 +306,14 @@ export const convertV2Project = (
         fallbackDamageTypes?: Record<string, string[]>
         /** 工坊 info 的逐行类型；鸣算屋数据推不出来时兜底 */
         workshopDamageTypes?: WorkshopDamageTypeTable
+        /** 链/阶对比变体（来自目录多档 tier）；>=2 个才写入 `project.comparison` */
+        comparison?: ComparisonPoint[]
     } = {},
 ): V2ConvertResult => {
-    const project: WuwaV2Project = { ...(file.project ?? {} as WuwaV2Project) }
+    // 深拷贝：转换过程会补类型 / 回填 rules / 清空操作块，不能污染调用方（重试会复用同一份上游数据）
+    const project: WuwaV2Project = structuredClone(
+        file.project ?? {} as WuwaV2Project,
+    )
     const phases = { ...(project.phases ?? {}) }
     const rawTimeline = (phases.timeline?.data ?? {
         refLines: [],
@@ -275,6 +345,9 @@ export const convertV2Project = (
         ...project,
         ...(options.projectId ? { id: options.projectId } : {}),
         ...(options.name ? { name: options.name } : {}),
+        ...(options.comparison && options.comparison.length >= 2
+            ? { comparison: options.comparison }
+            : {}),
         phases: {
             ...phases,
             team: phases.team ?? { locked: true, data: null },
@@ -282,6 +355,11 @@ export const convertV2Project = (
             calculation: phases.calculation ?? { locked: true, data: null },
             config: phases.config ?? { locked: true, data: null },
         },
+    }
+
+    // 对比变体（>=2）时，给官方工程补精炼门标记，让工具箱的链/阶对比可用
+    if (options.comparison && options.comparison.length >= 2) {
+        ensureComparisonRefinementRules(adapted)
     }
 
     // 条件 buff：把最新版工具箱的 rules 派生出复核引擎读的 condition（保留 rules）
@@ -324,6 +402,8 @@ export const fetchAndConvertV2 = async (
     ref: WuwaV2TierRef,
     env: Bindings,
     titleHint?: string,
+    /** 链/阶对比变体（来自目录多档 tier）；报告端可不传 */
+    options: { comparison?: ComparisonPoint[] } = {},
 ): Promise<
     | { ok: true; file: WuwaV2ProjectFile; title: string; stats: V2ConvertResult["stats"] }
     | { ok: false; response: Response }
@@ -335,12 +415,13 @@ export const fetchAndConvertV2 = async (
     if (!projectRes.ok) return projectRes
     // seed 非必需：官方工程旧拉表缺 `damageEntryDamageTypes` 时，用 seed 的同一份表兜底
     const seed = inputsRes.ok ? inputsRes.data.seed : undefined
-    const options = {
+    const convertOptions = {
         projectId: `${ref.code}__${ref.tier || "base"}`,
         name: titleHint || projectRes.data.project?.name,
         fallbackDamageTypes: seed?.damageTypes,
+        comparison: options.comparison,
     }
-    let result = convertV2Project(projectRes.data, options)
+    let result = convertV2Project(projectRes.data, convertOptions)
     // 鸣算屋数据推不出来时才查工坊 info（同一份请求内最多一轮）
     if (hasUntypedHits(result.file)) {
         const teamNames = (projectRes.data.project?.team ?? [])
@@ -349,7 +430,7 @@ export const fetchAndConvertV2 = async (
         const workshop = await fetchWorkshopDamageTypes(env, teamNames)
         if (Object.keys(workshop).length) {
             result = convertV2Project(projectRes.data, {
-                ...options,
+                ...convertOptions,
                 workshopDamageTypes: workshop,
             })
         }

@@ -7,10 +7,12 @@
 - **v1 下载接口**：`/share/{code}/download`
   取 v1 方案详情，把**队伍配置、排轴、拉表、词条/环境配置**四个阶段分别转换后合成椰果工程文件（`{ version, exportedAt, project }`），当附件下载。产物保持 `version=4`，由最新版工具箱导入时自动迁移到 v11。
   伤害类型同时写进排轴的 `skillHits[].damageTypes` 与旧拉表的 `damageEntryDamageTypes`：v11 导入时会丢弃旧表，只写旧表会让整轴归「其它类型伤害」。取值顺序是上游 `damageType` → 命中名 / 技能类型推导 → 工坊 info（`/api/game/info/character`，仅在前两步都推不出时才请求）。
+  鸣算屋设了多档链阶（`summary.configVariants`）时，各档的链/精链写成工具箱的 `project.comparison`，导入后「链/阶对比」直接带上这些变体（至少 2 档才写）。
 - **v2 列表接口**：`/api/v2/projects`
   读 v2 官方目录 `/v2/api/library/catalog.json`，把每个 tier 展开成一张卡。
 - **v2 下载接口**：`/share/v2/{code}__{tier}/download`
   取 v2 官方工程（`project.json`，本身即椰果 v7 格式）与 seed，保持信封版本，排轴全部保留参考线（不生成操作块）；官方工程只把伤害类型写在旧拉表里，下载时按条目 id 回填到 `skillHits[].damageTypes`（seed 兜底），拿不到类型的命中先按鸣算屋数据推导、仍推不出才查工坊 info，否则导入 v11 后同样归「其它」。
+  目录里同一方案有多档 tier 时，各档的链/精炼写成 `project.comparison`；官方工程的武器 buff 没有阶规则（工具箱会因此禁用对比入口），转换时补一条恒成立的 `精炼 ≥ 1` 规则，数值不变。
 - **主页**：`GET /`
   服务端渲染的双广场展示页：上半 `v1 鸣算屋`、下半 `v2 鸣算屋`，作者标注为 `v1@作者` / `v2@作者`，无前端框架、无使用方法截图。
   从 [wuwa-afyg-share](https://wuwa-afyg-share.200503.xyz) 拉取的角色立绘**叠底到整页背景**：左下 v1 一号位主 C、右下 v2 一号位主 C，大标题与按钮渐变取这两个角色的主题色；每张卡片的装饰色取该队伍全队渐变（一号位主色、其余辅色）。

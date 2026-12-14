@@ -12,6 +12,7 @@
 
 import { decodeShareCode } from "./share-code.ts"
 import { fetchAndConvertV2 } from "./convert-v2-project.ts"
+import { comparisonPointsOfTiers } from "./convert-project/comparison.ts"
 import { fetchV2Catalog } from "./wuwacalc-v2.ts"
 import { resolveV2Scheme } from "./convert-v2-list.ts"
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
@@ -72,11 +73,17 @@ export const handleV2DownloadProject = async (
     if (!catalogRes.ok) return catalogRes.response
     const resolved = resolveV2Scheme(catalogRes.data, raw)
     if (!resolved) return errorResponse(404, "v2 方案不存在")
+    // 方案在目录里有多档链/精炼时，一并带进工程的链/阶对比
+    const scheme = (catalogRes.data.schemes ?? []).find((item) =>
+        item.code === raw
+    )
+    const comparison = comparisonPointsOfTiers(scheme?.tiers)
 
     const result = await fetchAndConvertV2(
         { code: resolved.code, tier: resolved.tier },
         env,
         resolved.title,
+        { comparison },
     )
     if (!result.ok) return result.response
 
