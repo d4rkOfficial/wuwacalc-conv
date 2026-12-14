@@ -57,7 +57,7 @@ Deno.test("单个方案：字段按工坊列表口径映射", () => {
     const project = convertWuwaCalcProjectToCoconutProject(realItem)
 
     assertEquals(project.id, "0c733702-4efc-4cac-9729-3a21b5c0c44b")
-    assertEquals(project.code, "MC-HYWBJ2")
+    assertEquals(project.code, "v1-MC-HYWBJ2")
     assertEquals(project.title, "顶配秧千穗·椰果最高的山")
     assertEquals(project.authorName, "南边")
     assertEquals(project.tags, ["全局轴"])
@@ -243,8 +243,8 @@ Deno.test("单个方案：缺字段与脏数据不抛错", () => {
         memberNames: [],
     } as unknown as WuwaCalcSchemeListItem)
 
-    assertEquals(project.id, "MC-FALLBACK")
-    assertEquals(project.code, "MC-FALLBACK")
+    assertEquals(project.id, "v1-MC-FALLBACK")
+    assertEquals(project.code, "v1-MC-FALLBACK")
     assertEquals(project.title, "")
     assertEquals(project.authorName, "匿名")
     assertEquals(project.downloads, 0)
@@ -285,7 +285,7 @@ Deno.test("列表：透传 total 并回填客户端请求的分页参数", () =>
     assertEquals(result.page, 2)
     assertEquals(result.perPage, 12)
     assertEquals(result.projects.length, 1)
-    assertEquals(result.projects[0].code, "MC-HYWBJ2")
+    assertEquals(result.projects[0].code, "v1-MC-HYWBJ2")
 })
 
 Deno.test("列表：空响应得到空列表而不是异常", () => {

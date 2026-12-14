@@ -145,6 +145,34 @@ export const enhanceTimelineWithOpBlocks = (tl: WuwaV2TimelineData): WuwaV2Timel
     return { ...tl, refLines, opBlocks, damageBlocks }
 }
 
+/**
+ * 把 v2 官方 buff 的 `rules`（最新版工具箱条件格式）派生出内嵌复核引擎读的 `condition`。
+ *
+ * 最新版工具箱以 `BuffInstance.rules` 为真源（`{ kind: 'chain'|'refinement', charIdx, min }`），
+ * 而本仓库内嵌的复核引擎抽自较早版本、读 `condition.chains/refinements`。两者都保留：
+ * - `rules` 原样留给最新版工具箱（导入后调链阶，条件 buff 自动生效）；
+ * - `condition` 由 rules 派生，供引擎复核与旧版工具箱兼容。
+ *
+ * 幂等：已有 condition 时不覆盖（避免重复派生）。
+ */
+const deriveConditionFromRules = (buff: any): void => {
+    const rules = buff?.rules
+    if (!Array.isArray(rules) || buff.condition) return
+    const chains: { charIdx: number; min: number }[] = []
+    const refinements: { charIdx: number; min: number }[] = []
+    for (const rule of rules) {
+        const charIdx = Number(rule?.charIdx) || 0
+        const min = Number(rule?.min) || 0
+        if (rule?.kind === "chain") chains.push({ charIdx, min })
+        else if (rule?.kind === "refinement") refinements.push({ charIdx, min: min || 1 })
+    }
+    if (!chains.length && !refinements.length) return
+    buff.condition = {
+        ...(chains.length ? { chains } : {}),
+        ...(refinements.length ? { refinements } : {}),
+    }
+}
+
 /** 适配结果：工程文件 + 转换统计 */
 export interface V2ConvertResult {
     file: WuwaV2ProjectFile
@@ -188,6 +216,13 @@ export const convertV2Project = (
             config: phases.config ?? { locked: true, data: null },
         },
     }
+
+    // 条件 buff：把最新版工具箱的 rules 派生出复核引擎读的 condition（保留 rules）
+    const calc = adapted.phases.calculation?.data as {
+        buffSets?: unknown[]
+    } | null
+    for (const buff of calc?.buffSets ?? []) deriveConditionFromRules(buff)
+    for (const buff of (adapted.buffs ?? []) as unknown[]) deriveConditionFromRules(buff)
 
     const outFile: WuwaV2ProjectFile = {
         version: file.version,

@@ -3,13 +3,13 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict"
 import {
     convertV2CatalogToProjectList,
     filterV2Catalog,
-    v2TierKey,
+    primaryTierOf,
+    resolveV2Scheme,
 } from "./convert-v2-list.ts"
 import {
     convertV2Project,
     enhanceTimelineWithOpBlocks,
 } from "./convert-v2-project.ts"
-import { parseV2TierKey } from "./convert-v2-download.ts"
 import { gameDataOf } from "./convert-v2-report.ts"
 import type { WuwaV2Catalog, WuwaV2TimelineData } from "./wuwacalc-v2-types.ts"
 
@@ -39,23 +39,23 @@ const catalog: WuwaV2Catalog = {
     ],
 }
 
-Deno.test("v2 列表：每个 tier 展开成一张卡，主档在前", () => {
+Deno.test("v2 列表：每个方案合成一张卡，code 带 v2- 前缀", () => {
     const list = convertV2CatalogToProjectList(catalog)
-    strictEqual(list.total, 3)
-    strictEqual(list.projects.length, 3)
-    strictEqual(list.projects[0].code, "MC-AAAAAA__base")
-    strictEqual(list.projects[1].code, "MC-AAAAAA__xx")
+    strictEqual(list.total, 2)
+    strictEqual(list.projects.length, 2)
+    strictEqual(list.projects[0].code, "v2-MC-AAAAAA")
+    strictEqual(list.projects[1].code, "v2-MC-BBBBBB")
     strictEqual(list.projects[0].authorName, "v2@作者甲")
     strictEqual(list.projects[0].title, "方案 A")
+    // 代表档取配置最高（灯灯 6+5）的那一档
     deepStrictEqual(list.projects[0].teamPreview?.names, ["心", "灯灯"])
-    deepStrictEqual(list.projects[0].teamPreview?.slots[0].weapon, null)
     strictEqual(list.projects[0].teamPreview?.slots[1].chain, 6)
 })
 
 Deno.test("v2 列表：分页正确", () => {
-    const list = convertV2CatalogToProjectList(catalog, { page: 2, perPage: 2 })
+    const list = convertV2CatalogToProjectList(catalog, { page: 2, perPage: 1 })
     strictEqual(list.projects.length, 1)
-    strictEqual(list.projects[0].code, "MC-BBBBBB__base")
+    strictEqual(list.projects[0].code, "v2-MC-BBBBBB")
 })
 
 Deno.test("v2 列表：关键词过滤标题 / 作者 / 角色", () => {
@@ -64,10 +64,14 @@ Deno.test("v2 列表：关键词过滤标题 / 作者 / 角色", () => {
     strictEqual(filterV2Catalog(catalog, "不存在").schemes?.length, 0)
 })
 
-Deno.test("v2 key：__ 拼接与解析往返", () => {
-    strictEqual(v2TierKey("MC-AAAAAA", "MC-AAAAAA/base"), "MC-AAAAAA__base")
-    deepStrictEqual(parseV2TierKey("MC-AAAAAA__base"), { code: "MC-AAAAAA", tier: "base" })
-    deepStrictEqual(parseV2TierKey("MC-AAAAAA"), { code: "MC-AAAAAA", tier: "base" })
+Deno.test("v2 代表档：取配置最高档，供合成工程定位", () => {
+    const scheme = catalog.schemes![0]
+    strictEqual(primaryTierOf(scheme)?.key, "MC-AAAAAA/base")
+    const resolved = resolveV2Scheme(catalog, "MC-AAAAAA")
+    strictEqual(resolved?.code, "MC-AAAAAA")
+    strictEqual(resolved?.tier, "base")
+    strictEqual(resolved?.title, "方案 A")
+    strictEqual(resolveV2Scheme(catalog, "不存在"), null)
 })
 
 // ── 排轴转操作块 ──────────────────────────────────────────────────────────────
@@ -159,7 +163,14 @@ Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线增强", 
             phases: {
                 team: { locked: true, data: null },
                 timeline: { locked: true, data: timeline },
-                calculation: { locked: true, data: { damageEntryBuffSetIds: { a: [] } } },
+                calculation: { locked: true, data: {
+                    damageEntryBuffSetIds: { a: [] },
+                    buffSets: [{
+                        id: "b1", name: "4链增伤", scope: "all",
+                        rules: [{ kind: "chain", charIdx: 0, min: 4 }],
+                        zones: [{ zoneId: "bonusDmg", value: 20 }],
+                    }],
+                } },
                 config: { locked: true, data: null },
             },
         },
@@ -171,6 +182,10 @@ Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线增强", 
     ok(result.stats.opBlocks > 0)
     strictEqual(result.stats.convertedToOp, 3)
     strictEqual(result.stats.entries, 1)
+    // 条件 buff：rules 派生出引擎认的 condition，同时保留 rules 给最新版工具箱
+    const buff = (result.file.project.phases.calculation.data as any).buffSets[0]
+    deepStrictEqual(buff.condition, { chains: [{ charIdx: 0, min: 4 }] })
+    deepStrictEqual(buff.rules, [{ kind: "chain", charIdx: 0, min: 4 }])
 })
 
 // ── 验收报告 GameData 组装 ────────────────────────────────────────────────────

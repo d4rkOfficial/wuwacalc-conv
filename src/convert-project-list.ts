@@ -3,10 +3,10 @@
  *
  * 上游：
  * - v1：`GET /api/public-schemes?page&pageSize&sort&q…`
- * - v2：`GET /v2/api/library/catalog.json`（静态目录，逐 tier 展开）
+ * - v2：`GET /v2/api/library/catalog.json`（静态目录，每个方案合成一个工程）
  *
  * 两个来源各自转成工坊列表口径后合并成一条列表，统一分页返回。
- * 客户端只认这一个端点，`/api/v2/projects` 已废弃。单侧上游失败不影响另一侧。
+ * 客户端只认这一个端点。单侧上游失败不影响另一侧。
  *
  * ## 字段对齐说明
  *
@@ -242,8 +242,9 @@ const buildTeamPreviewSlots = (
 export const convertWuwaCalcProjectToCoconutProject = (
     item: WuwaCalcSchemeListItem,
 ): CoconutProject => {
-    const code = optionalString(item.share_code) ??
+    const raw = optionalString(item.share_code) ??
         optionalString(item.shareCode) ?? ""
+    const code = raw ? "v1-" + raw : ""
     const summary = item.summary ?? {}
     const names = (summary.memberNames ?? []).filter((name): name is string =>
         !!optionalString(name)
@@ -356,7 +357,7 @@ const fetchAllV1Projects = async (
 /**
  * 聚合端点：并行拉 v1 方案 + v2 目录，合并成一条工坊列表后统一分页。
  *
- * - 两个来源都转成 `CoconutProject`，按 `code` 去重（v2 的 `code` 带 `__tier`，天然不撞）；
+ * - 两个来源都转成 `CoconutProject`（分享码分别带 `v1-` / `v2-` 前缀），按 code 去重；
  * - 单侧上游失败时忽略该侧、另一侧照常返回；两侧都失败才返回错误；
  * - `q` 关键词对 v1 透传给上游、对 v2 用 {@link filterV2Catalog} 过滤；
  * - 合并结果按 `createdAt` 降序（新的在前），再按客户端 `page` / `perPage` 切片。

@@ -77,11 +77,11 @@ Deno.test("聚合列表：v1 + v2 合并在同一响应，total 为两边之和"
             page: number
             perPage: number
         }
-        assertEquals(body.total, 2, "v1 1 条 + v2 1 档")
+        assertEquals(body.total, 2, "v1 1 方案 + v2 1 方案")
         assertEquals(body.projects.length, 2)
         const codes = body.projects.map((p) => p.code)
-        assert(codes.includes("MC-V1AAA"), "含 v1 工程")
-        assert(codes.includes("MC-V2AAA__base"), "含 v2 工程（带 tier）")
+        assert(codes.includes("v1-MC-V1AAA"), "含 v1 工程")
+        assert(codes.includes("v2-MC-V2AAA"), "含 v2 工程")
         assertEquals([body.page, body.perPage], [1, 12])
         assert(calls.some((u) => u.includes("/api/public-schemes?")), "拉了 v1")
         assert(calls.some((u) => u.includes("/v2/api/library/catalog.json")), "拉了 v2")
@@ -128,7 +128,7 @@ Deno.test("聚合列表：v1 挂掉时 v2 照常返回，反之亦然", async ()
         assertEquals(res.status, 200)
         const body = await res.json() as { projects: { code: string }[]; total: number }
         assertEquals(body.total, 1)
-        assertEquals(body.projects[0].code, "MC-V2AAA__base")
+        assertEquals(body.projects[0].code, "v2-MC-V2AAA")
     } finally {
         globalThis.fetch = realFetch
     }
@@ -143,7 +143,7 @@ Deno.test("聚合列表：v1 挂掉时 v2 照常返回，反之亦然", async ()
         assertEquals(res.status, 200)
         const body = await res.json() as { projects: { code: string }[]; total: number }
         assertEquals(body.total, 1)
-        assertEquals(body.projects[0].code, "MC-V1AAA")
+        assertEquals(body.projects[0].code, "v1-MC-V1AAA")
     } finally {
         globalThis.fetch = realFetch
     }

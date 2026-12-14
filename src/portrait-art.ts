@@ -107,9 +107,58 @@ for (const [name, art] of Object.entries(PORTRAITS) as [string, PortraitEntry][]
  * 运行时取色脚本：扫描所有 [data-palette]，逐个角色取主色写入 --pN。
  * localStorage 缓存避免重复解码；失败时用中性兜底色。
  */
+/**
+ * 取色亮度钳制：把 RGB 的 HSL 明度夹进 [0.34, 0.68]，避免太偏黑（角色描边）
+ * 或太偏白（头发高光）；保持色相与饱和度不变，只重写明度。
+ * 供前端脚本注入与单元测试共用同一份实现。
+ *
+ * @internal 注入到浏览器脚本里执行，必须是自包含、无外部依赖的普通函数。
+ */
+export function clampColor(r: number, g: number, b: number): [number, number, number] {
+    r = Math.max(0, Math.min(255, r))
+    g = Math.max(0, Math.min(255, g))
+    b = Math.max(0, Math.min(255, b))
+    const mx = Math.max(r, g, b)
+    const mn = Math.min(r, g, b)
+    const l = (mx + mn) / 2 / 255
+    const lo = 0.34
+    const hi = 0.68
+    if (l >= lo && l <= hi) return [r, g, b]
+
+    const t = l < lo ? lo : hi
+    const d = mx - mn
+    if (d < 1) return [Math.round(t * 255), Math.round(t * 255), Math.round(t * 255)]
+
+    const s = Math.max(0, Math.min(1, d / (1 - Math.abs(2 * l - 1) || 1)))
+    let h: number
+    if (mx === r) h = ((g - b) / d) % 6
+    else if (mx === g) h = (b - r) / d + 2
+    else h = (r - g) / d + 4
+    h = (h / 6 + 1) % 1
+
+    const c = (1 - Math.abs(2 * t - 1)) * s
+    const x = c * (1 - Math.abs(((h * 6) % 2) - 1))
+    const m = t - c / 2
+    const seg = h * 6
+    let rr: number, gg: number, bb: number
+    if (seg < 1) { rr = c; gg = x; bb = 0 }
+    else if (seg < 2) { rr = x; gg = c; bb = 0 }
+    else if (seg < 3) { rr = 0; gg = c; bb = x }
+    else if (seg < 4) { rr = 0; gg = x; bb = c }
+    else if (seg < 5) { rr = x; gg = 0; bb = c }
+    else { rr = c; gg = 0; bb = x }
+    return [(rr + m) * 255, (gg + m) * 255, (bb + m) * 255]
+}
+
+/**
+ * 运行时取色脚本：扫描所有 [data-palette]，逐个角色取主色写入 --pN。
+ * localStorage 缓存避免重复解码；失败时用中性兜底色。
+ * clampColor 由 TS 函数序列化注入，与单元测试共用同一份实现。
+ */
 export const ART_PAINT_SCRIPT = `(function(){
 var MAP=${JSON.stringify(URL_MAP)};
 var FALL=${JSON.stringify(FALLBACK)};
+var clampColor=${clampColor.toString()};
 function hx(r,g,b){return '#'+[r,g,b].map(function(v){return ('0'+Math.max(0,Math.min(255,Math.round(v))).toString(16)).slice(-2)}).join('')}
 function palette(url){
   return new Promise(function(resolve){
@@ -127,9 +176,9 @@ function palette(url){
           var q=buckets[k]||(buckets[k]={n:0,r:0,g:0,b:0});
           q.n++; q.r+=r; q.g+=g; q.b+=b;
         }
-        var arr=Object.keys(buckets).map(function(k){var q=buckets[k];return {n:q.n,r:q.r/q.n,g:q.g/q.n,b:q.b/q.n}});
+        var arr=Object.keys(buckets).map(function(k){var q=buckets[k];return {n:q.n,c:clampColor(q.r/q.n,q.g/q.n,q.b/q.n)}});
         arr.sort(function(a,b){return b.n-a.n});
-        var top=arr.slice(0,3).map(function(q){return hx(q.r,q.g,q.b)});
+        var top=arr.slice(0,3).map(function(q){return hx(q.c[0],q.c[1],q.c[2])});
         while(top.length<3) top.push(top[top.length-1]||FALL[0]);
         resolve(top);
       }catch(e){ resolve(null); }

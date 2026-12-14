@@ -6,16 +6,15 @@
  * | `GET` | `/` | `home.ts`（工程广场展示页，HTML） |
  * | `GET` | `/assets/usage-{dark\|light}.jpg` | `home.ts`（使用方法附图） |
  * | `GET` | `/api/public/projects` | `convert-project-list.ts`（聚合 v1 + v2 工程） |
- * | `GET` | `/share/{code}/download` | `convert-project-download.ts` |
- * | `GET` | `/share/{code}` | `convert-project-report-endpoint.ts`（HTML 报告） |
+ * | `GET` | `/share/{code}/download` | 下载工程（按 code 的 v1-/v2- 前缀分发） |
+ * | `GET` | `/share/{code}` | HTML 报告（按 code 的 v1-/v2- 前缀分发） |
+ *
+ * 分享码自带版本前缀，`/share/{code}...` 是与 wuwa-afyg-share 对齐的统一地址空间。
  */
 
 import { handleDownloadProject, SHARE_DOWNLOAD_PATTERN } from "./convert-project-download.ts"
 import { handleListProjects } from "./convert-project-list.ts"
-import {
-    handleV2DownloadProject,
-    V2_SHARE_DOWNLOAD_PATTERN,
-} from "./convert-v2-download.ts"
+import { handleV2DownloadProject } from "./convert-v2-download.ts"
 import { handleV2Report, V2_REPORT_PATTERN } from "./convert-v2-report.ts"
 import {
     handleProjectReport,
@@ -23,6 +22,7 @@ import {
 } from "./convert-project-report-endpoint.ts"
 import { handleHome, handleUsageImage, USAGE_IMAGE_ROUTE } from "./home.ts"
 import { CORS_HEADERS, errorResponse } from "./http.ts"
+import { decodeShareCode, isV2Code } from "./share-code.ts"
 import {
     handleCsfRequest,
     handleSchemeRequest,
@@ -71,35 +71,32 @@ export default {
         if (usage) return handleUsageImage(usage[1] as "dark" | "light")
 
         if (url.pathname === "/api/public/projects") {
-            // 聚合 v1 + v2 工程；旧 /api/v2/projects 已移除
+            // 工坊最小集：v1 + v2 聚合成一条列表（对齐 wuwa-afyg-share docs/api.md）
             return await handleListProjects(url, env)
         }
-        // v2 鸣算屋：工程适配与报告（放在 v1 /share/{code} 之前）
-        const v2Report = V2_REPORT_PATTERN.exec(url.pathname)
-        if (v2Report) {
-            return await handleV2Report(
-                decodeURIComponent(v2Report[1]),
-                env,
-            )
-        }
-        const v2Share = V2_SHARE_DOWNLOAD_PATTERN.exec(url.pathname)
-        if (v2Share) {
-            return await handleV2DownloadProject(
-                decodeURIComponent(v2Share[1]),
-                env,
-                url.origin,
-            )
-        }
 
+        // 统一分享地址空间（对齐工具箱最小集契约）：
+        //   工程下载 GET /share/{code}/download
+        //   报告页   GET /share/{code}
+        // code 自带版本前缀 v1- / v2-，工具箱把整段当不透明字符串透传。
         const reportHtml = REPORT_HTML_PATTERN.exec(url.pathname)
-        if (reportHtml) {
+        const v2Report = V2_REPORT_PATTERN.exec(url.pathname)
+        if (v2Report || reportHtml) {
+            const raw = v2Report ? v2Report[1] : reportHtml![1]
+            let code: string
+            try {
+                code = decodeURIComponent(raw)
+            } catch {
+                return errorResponse(400, "分享码格式不合法")
+            }
+            if (isV2Code(code)) return await handleV2Report(code, env)
             try {
                 const configRaw = url.searchParams.get("config")
                 const configIndex = configRaw && /^\d+$/.test(configRaw)
                     ? Number(configRaw)
                     : undefined
                 return await handleProjectReport(
-                    decodeURIComponent(reportHtml[1]),
+                    decodeShareCode(code).raw,
                     env,
                     url.origin,
                     configIndex,
@@ -117,12 +114,15 @@ export default {
             } catch {
                 return errorResponse(400, "分享码格式不合法")
             }
+            if (isV2Code(code)) {
+                return await handleV2DownloadProject(code, env, url.origin)
+            }
             const configRaw = url.searchParams.get("config")
             const configIndex = configRaw && /^\d+$/.test(configRaw)
                 ? Number(configRaw)
                 : undefined
             return await handleDownloadProject(
-                code,
+                decodeShareCode(code).raw,
                 env,
                 url.origin,
                 configIndex,

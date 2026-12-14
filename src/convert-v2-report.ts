@@ -10,14 +10,15 @@
 import { measureCoconut } from "../engines/coconut/measure.ts"
 import { fetchV2Catalog } from "./wuwacalc-v2.ts"
 import { fetchAndConvertV2 } from "./convert-v2-project.ts"
-import { parseV2TierKey } from "./convert-v2-download.ts"
+import { resolveV2Scheme } from "./convert-v2-list.ts"
+import { decodeShareCode } from "./share-code.ts"
 import { errorResponse } from "./http.ts"
 import type { Bindings } from "./http.ts"
-import type { WuwaV2Catalog, WuwaV2InputsFile } from "./wuwacalc-v2-types.ts"
+import type { WuwaV2InputsFile } from "./wuwacalc-v2-types.ts"
 import { fetchV2Inputs } from "./wuwacalc-v2.ts"
 import { renderReportView, type ReportCompareRow, type ReportTeamMember } from "./report-view.ts"
 
-export const V2_REPORT_PATTERN = /^\/share\/v2\/([^/]+)$/
+export const V2_REPORT_PATTERN = /^\/share\/(v2-[^/]+)$/
 
 const ELEMENT_NUM: Record<string, number> = {
     "冷凝": 1, "热熔": 2, "导电": 3, "气动": 4, "衍射": 5, "湮灭": 6,
@@ -69,20 +70,6 @@ export const gameDataOf = (inputs: WuwaV2InputsFile) => {
     return { characters, weapons, elements }
 }
 
-const officialTotalOf = (
-    catalog: WuwaV2Catalog,
-    code: string,
-    tier: string,
-): number | null => {
-    for (const scheme of catalog.schemes ?? []) {
-        if (scheme.code !== code) continue
-        const key = `${code}/${tier || "base"}`
-        const found = (scheme.tiers ?? []).find((t) => t.key === key)
-        return Number(found?.total) || null
-    }
-    return null
-}
-
 const fmt = (n: number) => n.toLocaleString("zh-CN", { maximumFractionDigits: 2 })
 
 const esc = (v: unknown) =>
@@ -94,7 +81,6 @@ const esc = (v: unknown) =>
 
 const render = (input: {
     code: string
-    tier: string
     title: string
     team: ReportTeamMember[]
     official: number | null
@@ -137,10 +123,9 @@ const render = (input: {
         version: "v2",
         kicker: "WUWACALC V2 → COCONUT / CONVERSION AUDIT",
         title: input.title,
-        code: `${input.code}__${input.tier}`,
+        code: input.code,
         meta: [
             `v2 分享码 <code>${esc(input.code)}</code>`,
-            `档位 <code>${esc(input.tier)}</code>`,
             "鸣潮屋工程经转接器适配后由椰果工具箱实算复核",
         ],
         team: input.team,
@@ -154,27 +139,27 @@ const render = (input: {
     })
 }
 
-/** 端点实现 */
+/** 端点实现：入参为带 `v2-` 前缀的分享码 */
 export const handleV2Report = async (
-    key: string,
+    shareCode: string,
     env: Bindings,
 ): Promise<Response> => {
-    const ref = parseV2TierKey(key)
-    const [catalogRes, converted] = await Promise.all([
-        fetchV2Catalog(env),
-        fetchAndConvertV2(ref, env),
-    ])
+    const raw = decodeShareCode(shareCode).raw
+    const catalogRes = await fetchV2Catalog(env)
+    const ref = catalogRes.ok ? resolveV2Scheme(catalogRes.data, raw) : null
+    if (!ref) return errorResponse(404, "v2 方案不存在")
+
+    const converted = await fetchAndConvertV2(
+        { code: ref.code, tier: ref.tier },
+        env,
+        ref.title,
+    )
     if (!converted.ok) return converted.response
 
     const title = converted.title
-    // 编队详情：优先从目录 tier.team 取武器与链阶配装（与 v1 报告结构一致）
+    // 编队详情：从代表档的 team 取武器与链阶配装（与 v1 报告结构一致）
     const team: ReportTeamMember[] = (() => {
-        const fromCatalog = catalogRes.ok
-            ? (catalogRes.data.schemes ?? [])
-                .find((s) => s.code === ref.code)
-                ?.tiers?.find((t) => t.key === `${ref.code}/${ref.tier || "base"}`)
-                ?.team ?? []
-            : []
+        const fromCatalog = ref.tierMeta?.team ?? []
         const gearOf = (m: (typeof fromCatalog)[number]) => {
             const parts: string[] = []
             if (m.chain) parts.push("链 " + m.chain)
@@ -188,18 +173,16 @@ export const handleV2Report = async (
                 detail: gearOf(m),
             })).filter((m) => !!m.name)
         }
-        // 目录缺队伍时退回工程里的角色名（无配装）
         return (converted.file.project?.team ?? [])
             .map((slot: any) => ({ name: String(slot?.character ?? "") }))
             .filter((m: ReportTeamMember) => !!m.name)
     })()
-    const names = team.map((m) => m.name)
     const official = catalogRes.ok
-        ? officialTotalOf(catalogRes.data, ref.code, ref.tier)
+        ? Number(ref.tierMeta?.total) || null
         : null
 
     // 用 v2 seed 组装游戏数据 → 引擎实算总伤
-    const inputsRes = await fetchV2Inputs(env, ref)
+    const inputsRes = await fetchV2Inputs(env, { code: ref.code, tier: ref.tier })
     let coconut = 0
     let entries = converted.stats.entries
     if (inputsRes.ok) {
@@ -216,8 +199,7 @@ export const handleV2Report = async (
     const ok = official !== null && rel < 0.005
 
     return new Response(render({
-        code: ref.code,
-        tier: ref.tier,
+        code: shareCode,
         title,
         team,
         official,

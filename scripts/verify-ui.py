@@ -25,8 +25,8 @@ from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get("BASE", "http://127.0.0.1:8899").rstrip("/")
 OUT = os.environ.get("OUT", "./screenshots")
-V2_CODE = os.environ.get("V2_CODE", "MC-23GLXE__base")
-V1_CODE = os.environ.get("V1_CODE", "MC-J2UPE8")
+V2_CODE = os.environ.get("V2_CODE", "v2-MC-23GLXE")
+V1_CODE = os.environ.get("V1_CODE", "v1-MC-J2UPE8")
 
 os.makedirs(OUT, exist_ok=True)
 failures = []
@@ -46,6 +46,15 @@ def painted_colors(page, selector):
     )
 
 
+def color_lightness(hex_color):
+    """返回 HSL 明度 0..1；用于校验取色已 clamp 到中等明度。"""
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return None
+    r, g, b = (int(h[i:i+2], 16) / 255 for i in (0, 2, 4))
+    return (max(r, g, b) + min(r, g, b)) / 2
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
     ctx = browser.new_context(
@@ -62,10 +71,21 @@ with sync_playwright() as p:
     api = api_res.json()
     codes = [p.get("code", "") for p in api.get("projects", [])]
     check("聚合列表含 v1 与 v2 工程",
-          any("__" not in c for c in codes) and any("__" in c for c in codes),
-          f"v1={sum('__' not in c for c in codes)} v2={sum('__' in c for c in codes)}")
+          any(c.startswith("v1-") for c in codes) and any(c.startswith("v2-") for c in codes),
+          f"v1={sum(c.startswith('v1-') for c in codes)} v2={sum(c.startswith('v2-') for c in codes)}")
+    check("分享码无 tier 后缀",
+          not any("__" in c for c in codes),
+          f"含 tier 的码={[c for c in codes if '__' in c][:3]}")
     legacy = page.request.get(BASE + "/api/v2/projects")
     check("/api/v2/projects 已移除（404）", legacy.status == 404, str(legacy.status))
+
+    # 统一下载路由：两个版本都走 /share/{code}/download，返回工程 JSON
+    for code, label in [(V1_CODE, "v1"), (V2_CODE, "v2")]:
+        dl = page.request.get(BASE + f"/share/{code}/download")
+        body = dl.text()
+        check(f"{label} 统一下载路由 200 且为工程 JSON",
+              dl.status == 200 and '"version"' in body and '"project"' in body,
+              f"status={dl.status} len={len(body)}")
 
     # ── 首页 ───────────────────────────────────────────────────────────────
     page.goto(BASE + "/", wait_until="networkidle", timeout=120000)
@@ -101,6 +121,11 @@ with sync_playwright() as p:
     c1 = painted_colors(page, ".canvas-art")
     painted = [c for c in c1 if c.lower() != "#4f8a86"]
     check("首页背景运行时取色生效 (--p1)", len(painted) > 0, f"取到 {painted[:3]}")
+    # 取色亮度 clamp：所有取到的颜色 HSL 明度应落在 [0.30, 0.72]，不偏黑不偏白
+    lights = [color_lightness(c) for c in painted if color_lightness(c) is not None]
+    check("取色亮度 clamp 到中等区间",
+          bool(lights) and all(0.30 <= v <= 0.72 for v in lights),
+          f"明度={[round(v, 3) for v in lights]}")
     # 主题色按钮跟随随机角色取色（渐变取自 --p1/--p2，不再是兜底色）
     page.wait_for_timeout(800)
     btn_bg = page.eval_on_selector(
@@ -111,6 +136,9 @@ with sync_playwright() as p:
           and "rgb(79, 138, 134)" not in btn_bg
           and bool(body_p1),
           f"body --p1={body_p1} btn={btn_bg[:70]}")
+    check("接口卡片只说能力不写改动历史",
+          not any(x in page.evaluate("document.querySelector('#endpoints').innerText")
+                  for x in ["已移除", "聚合 v1", "四阶段", "逐 tier", "旧 "]))
     # 广场标题栏：未吸顶时常规宽度（与卡片对齐），吸顶才通栏贴顶，实心不透背景
     head_box = page.eval_on_selector(
         ".plaza-head", "e => ({w: e.getBoundingClientRect().width, pos: getComputedStyle(e).position, bg: getComputedStyle(e.querySelector('.plaza-head-surface')).backgroundColor, surfW: e.querySelector('.plaza-head-surface').getBoundingClientRect().width})")
@@ -199,12 +227,13 @@ with sync_playwright() as p:
 
     verify_report(BASE + "/share/" + V1_CODE, "v1", "03-v1-report.png")
 
-    # v2 额外验收总伤一致
-    page.goto(BASE + "/share/v2/" + V2_CODE, wait_until="networkidle", timeout=120000)
+    # v2 额外验收：分享码无 tier，且条件 buff 已派生（满档工程带全部 chain 条件）
+    page.goto(BASE + "/share/" + V2_CODE, wait_until="networkidle", timeout=120000)
     page.wait_for_timeout(2000)
     text = page.evaluate("document.body.innerText")
     check("v2 总伤一致", "总伤一致" in text)
-    verify_report(BASE + "/share/v2/" + V2_CODE, "v2", "04-v2-audit.png")
+    check("v2 报告无 tier 字样", "档位" not in text and "__" not in text)
+    verify_report(BASE + "/share/" + V2_CODE, "v2", "04-v2-audit.png")
 
     # v1 / v2 数据类型一模一样
     check("v1/v2 卡片类型一致", structure.get("v1") == structure.get("v2"))

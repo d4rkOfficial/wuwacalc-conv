@@ -15,7 +15,8 @@ import {
     convertWuwaCalcProjectListToCoconutProjectList,
     pickListConfigVariant,
 } from "./convert-project-list.ts"
-import { v2TierKey } from "./convert-v2-list.ts"
+import { primaryTierOf } from "./convert-v2-list.ts"
+import { encodeShareCode } from "./share-code.ts"
 import { fetchV2Catalog } from "./wuwacalc-v2.ts"
 import { fetchUpstream, LIST_TIMEOUT_MS, readUpstreamJson } from "./http.ts"
 import type { Bindings } from "./http.ts"
@@ -148,41 +149,39 @@ export const toHomeProject = (
     }
 }
 
-/** v2 catalog tier → 卡片视图模型 */
+/** v2 catalog 方案 → 卡片视图模型（一个方案一张卡，取代表档展示，无 tier） */
 export const toV2HomeProject = (
     scheme: import("./wuwacalc-v2-types.ts").WuwaV2CatalogScheme,
-    tier: import("./wuwacalc-v2-types.ts").WuwaV2CatalogTier,
     index: number,
 ): HomeProject => {
     const code = scheme.code ?? ""
-    const tierKey = (tier.key ?? `${code}/base`).split("/").slice(1).join("/") ||
-        "base"
-    const key = v2TierKey(code, tierKey)
+    const shareCode = encodeShareCode("v2", code)
+    const tier = primaryTierOf(scheme)
     const number = (value: unknown): number => {
         const n = Number(value)
         return Number.isFinite(n) && n > 0 ? n : 0
     }
-    const names = (tier.team ?? [])
+    const names = (tier?.team ?? [])
         .map((member) => member.name)
         .filter((name): name is string => typeof name === "string" && !!name)
-    const duration = number(tier.duration)
-    const total = number(tier.total)
-    const configs = (tier.team ?? []).map((member) =>
+    const duration = number(tier?.duration)
+    const total = number(tier?.total)
+    const configs = (tier?.team ?? []).map((member) =>
         `${member.chain ?? 0}+${member.refinement ?? 0}`
     )
 
     return {
         order: String(index + 1).padStart(2, "0"),
-        title: tier.title || scheme.title || "（未命名方案）",
+        title: tier?.title || scheme.title || "（未命名方案）",
         author: scheme.author || "匿名",
-        code: key,
-        reportHref: `/share/v2/${encodeURIComponent(key)}`,
+        code: shareCode,
+        reportHref: `/share/${encodeURIComponent(shareCode)}`,
         version: "v2",
         names,
         tags: [
             scheme.ranking?.axisKind === "global" ? "全局轴" :
                 scheme.ranking?.axisKind === "loop" ? "循环轴" : "",
-            tier.ranking?.entryType ?? "",
+            tier?.ranking?.entryType ?? "",
         ].filter(Boolean),
         downloads: 0,
         createdAt: scheme.ranking?.sourceUpdatedAt ?? "",
@@ -412,11 +411,11 @@ ${renderPlaza("v2", v2Projects, v2Total, input.v2Error)}
   <div class="endpoint-grid">
     <article class="endpoint-card pop">
       <h3 class="endpoint-name"><span class="endpoint-method">GET</span>/api/public/projects</h3>
-      <p>聚合 v1 + v2 两个广场的工程：转发到鸣算屋对应目录并转成工坊字段，统一分页返回。旧 <code>/api/v2/projects</code> 已移除。</p>
+      <p>列出所有可导入的工程卡片，支持分页与关键词搜索，返回队伍预览、作者、总伤与时间线信息。</p>
     </article>
     <article class="endpoint-card pop">
       <h3 class="endpoint-name"><span class="endpoint-method">GET</span>/share/{code}/download</h3>
-      <p>v1 走四阶段转换；v2 走 <code>/share/v2/{code}__{tier}/download</code>，把鸣潮屋工程适配成最新版椰果工程并把时序排轴转成操作块。</p>
+      <p>按分享码下载椰果工具箱工程文件，可直接导入。分享码带你选择的鸣算屋版本前缀。</p>
     </article>
   </div>
 </section>
@@ -436,11 +435,9 @@ ${renderPlaza("v2", v2Projects, v2Total, input.v2Error)}
     )
 }
 
-/** 报告页路径：`/share/v2/{code}__{tier}` / `/share/{code}` */
+/** 报告页路径：统一 `/share/{code}`，版本前缀编码在分享码里 */
 export const reportHrefOf = (version: PlazaVersion, key: string): string =>
-    version === "v2"
-        ? `/share/v2/${encodeURIComponent(key)}`
-        : `/share/${encodeURIComponent(key)}`
+    `/share/${encodeURIComponent(encodeShareCode(version, key))}`
 
 // ── 端点 ──────────────────────────────────────────────────────────────────────
 
@@ -507,13 +504,11 @@ export const handleHome = async (
     let v2Error: string | undefined
     if (v2Upstream.ok) {
         const catalog: WuwaV2Catalog = v2Upstream.data
-        const all = (catalog.schemes ?? []).flatMap((scheme) =>
-            (scheme.tiers ?? []).map((tier) => ({ scheme, tier }))
+        const schemes = catalog.schemes ?? []
+        v2Projects = schemes.slice(0, pageSize).map((scheme, index) =>
+            toV2HomeProject(scheme, index)
         )
-        v2Projects = all.slice(0, pageSize).map(({ scheme, tier }, index) =>
-            toV2HomeProject(scheme, tier, index)
-        )
-        v2Total = all.length
+        v2Total = schemes.length
     } else {
         v2Error = await reasonOf(v2Upstream.response)
     }
