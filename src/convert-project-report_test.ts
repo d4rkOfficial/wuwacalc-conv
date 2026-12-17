@@ -67,7 +67,7 @@ Deno.test("转换报告：逐条目 Buff 与乘区汇总，操作块计入统计
     assertEquals(report.stages.buffs, 1)
     assertEquals(report.stages.opBlocks, 1)
     assertEquals(report.stages.damageBlocks, 1)
-    assertEquals(report.stages.refLines, 1)
+    assertEquals(report.stages.refLines, 2)
     assertStringIncludes(report.markdown, "测试增伤")
     assertStringIncludes(report.markdown, "增伤")
     const html = renderProjectReportHtml(report)

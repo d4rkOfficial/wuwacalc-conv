@@ -67,7 +67,10 @@ Deno.test("效应：缺少 baseMult 时按类型与层数推导，并生成倍�
     assertEquals(phase.data!.opBlocks.map((op) => [op.key, op.desc]), [
         ["", "聚爆·强化光翼"],
     ])
-    assertEquals(phase.data!.refLines.map((line) => line.id), ["end"])
+    assertEquals(phase.data!.refLines.map((line) => line.id), [
+        "round1",
+        "right",
+    ])
 })
 
 Deno.test("效应：电磁爆发层数计入倍率差", () => {
@@ -304,5 +307,5 @@ Deno.test("单轮 cycleConfig：启用时读取轮次 catalogStacks", () => {
     const { entries, entryState, phase } = convertTimelinePhase(payload)
     assertEquals(entries.length, 1)
     assertEquals(entryState.get(entries[0].id)?.stacks.buff_x, 4)
-    assertEquals(phase.data!.refLines.map((line) => line.seconds), [20])
+    assertEquals(phase.data!.refLines.map((line) => line.seconds), [20, 20])
 })

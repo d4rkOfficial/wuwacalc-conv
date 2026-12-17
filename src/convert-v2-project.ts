@@ -25,7 +25,12 @@ import type { Bindings } from "./http.ts"
 import { fetchV2Inputs, fetchV2Project } from "./wuwacalc-v2.ts"
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
 import { fetchWorkshopDamageTypes } from "./workshop-damage-types.ts"
-import { ratioBaseTypes } from "./convert-project/timeline.ts"
+import {
+    END_REF_LINE_ID,
+    END_REF_LINE_LABEL,
+    endRefLinePos,
+    ratioBaseTypes,
+} from "./convert-project/timeline.ts"
 import type { ComparisonPoint } from "./convert-project/comparison.ts"
 import {
     resolveDamageTypesForHit,
@@ -61,6 +66,8 @@ import type {
 export const rebindDamageBlocksToOpBlocks = (
     tl: WuwaV2TimelineData,
     team: unknown[] = [],
+    /** `project.analysis.timings` 引用的记点参考线 id，需保留 */
+    timingRefIds: readonly string[] = [],
 ): WuwaV2TimelineData => {
     const charIndex = new Map<string, number>()
     team.slice(0, 3).forEach((slot, index) => {
@@ -134,17 +141,41 @@ export const rebindDamageBlocksToOpBlocks = (
     for (const group of groups.values()) {
         group.op.desc = [...new Set(group.names)].join(" · ")
     }
-    // 参考线：只留时长标记（有名字 / 有秒数 / 轮次线 / 收尾线）；
+    // 参考线：只留时长标记（有名字 / 有秒数 / 轮次线 / 收尾线 / 记点引用线）；
     // 逐技能的空名参考线在伤害改挂操作块后不再需要。
-    const refLines: WuwaV2RefLine[] = (tl.refLines ?? []).filter((line) => {
+    const timingSet = new Set(timingRefIds)
+    const keptRefs: WuwaV2RefLine[] = (tl.refLines ?? []).filter((line) => {
+        if (timingSet.has(line.id)) return true
         const name = String(line.name ?? line.time ?? "").trim()
         if (name) return true
         if (line.seconds !== undefined && line.seconds !== null) return true
-        if (line.id === "end" || line.id === "right" || line.id === "left") {
+        if (
+            line.id === "end" || line.id === "right" || line.id === "left"
+        ) {
             return true
         }
         return /^round\d+$/.test(line.id)
     })
+    const isEndLine = (line: WuwaV2RefLine): boolean => {
+        const name = String(line.name ?? line.time ?? "").trim()
+        return line.id === END_REF_LINE_ID || line.id === "end" ||
+            name === END_REF_LINE_LABEL
+    }
+    const oldEnd = keptRefs.find(isEndLine)
+    const otherRefs = keptRefs.filter((line) => !isEndLine(line))
+    const endLine: WuwaV2RefLine = {
+        id: END_REF_LINE_ID,
+        name: END_REF_LINE_LABEL,
+        pos: endRefLinePos(
+            ...opBlocks.map((op) => op.pos),
+            ...otherRefs.map((line) => line.pos),
+            oldEnd?.pos ?? 0,
+        ),
+        ...(oldEnd?.seconds !== undefined && oldEnd.seconds !== null
+            ? { seconds: oldEnd.seconds }
+            : {}),
+    }
+    const refLines = [...otherRefs, endLine]
     return { ...tl, refLines, opBlocks, damageBlocks }
 }
 
@@ -380,8 +411,38 @@ export const convertV2Project = (
         ),
         options.workshopDamageTypes,
     )
-    // 排轴：伤害块改挂无键位操作块，参考线只留时长
-    const timeline = rebindDamageBlocksToOpBlocks(typedTimeline, project.team)
+    // 排轴：伤害块改挂无键位操作块，参考线只留时长与记点线
+    const timingIds = ((project.analysis?.timings ?? []) as {
+        refLineId?: unknown
+    }[]).map((entry) => String(entry?.refLineId ?? ""))
+        .filter(Boolean)
+    const timeline = rebindDamageBlocksToOpBlocks(
+        typedTimeline,
+        project.team,
+        timingIds,
+    )
+    // 结束线 id 由 end/right 统一为 right；同步改写 analysis.timings 的引用
+    const oldEndIds = new Set(
+        (rawTimeline.refLines ?? []).filter((line) => {
+            const name = String(line.name ?? line.time ?? "").trim()
+            return line.id === "end" || line.id === END_REF_LINE_ID ||
+                name === END_REF_LINE_LABEL
+        }).map((line) => line.id),
+    )
+    const analysis = project.analysis && Array.isArray(project.analysis.timings)
+        ? {
+            ...project.analysis,
+            timings: (project.analysis.timings as {
+                refLineId?: unknown
+                seconds?: unknown
+            }[]).map((entry) => {
+                const id = String(entry?.refLineId ?? "")
+                return oldEndIds.has(id) && id !== END_REF_LINE_ID
+                    ? { ...entry, refLineId: END_REF_LINE_ID }
+                    : entry
+            }),
+        }
+        : project.analysis
     const damageTypeHits = (timeline.damageBlocks ?? []).reduce(
         (sum, db) =>
             sum +
@@ -392,6 +453,7 @@ export const convertV2Project = (
 
     const adapted: WuwaV2Project = {
         ...project,
+        ...(analysis !== undefined ? { analysis } : {}),
         ...(options.projectId ? { id: options.projectId } : {}),
         ...(options.name ? { name: options.name } : {}),
         ...(options.comparison && options.comparison.length >= 2

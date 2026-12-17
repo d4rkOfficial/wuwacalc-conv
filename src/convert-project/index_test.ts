@@ -643,8 +643,8 @@ Deno.test("排轴：直伤落到无键位操作块，一个技能只落一条倍
         "谐度破坏",
     ])
     assertEquals(data.opBlocks.map((op) => op.trackIndex), [0, 0, 0, 0])
-    // 参考线只留收尾时长线
-    assertEquals(data.refLines.length, 1)
+    // 参考线保留轮次记点线与收尾「结束」线
+    assertEquals(data.refLines.map((line) => line.id), ["round1", "right"])
     // 伤害块：两个直伤技能各一块 + 效应 + 处决 + 响应
     assertEquals(data.damageBlocks.length, 5)
 
@@ -694,18 +694,23 @@ Deno.test("排轴：参考线只用于时长，末尾是「结束」线", () => 
     const { phase, timings } = convertTimelinePhase(axisPayload)
     const refLines = phase.data!.refLines
 
-    // 单轮不铺逐技能参考线，只留一条结束线
+    // 单轮保留轮次记点线与结束线
     assertEquals(
         refLines.filter((line) => line.time !== "").map((line) => line.time),
-        ["结束"],
+        ["+25s", "结束"],
     )
     const last = refLines[refLines.length - 1]
-    assertEquals(last.id, "end")
+    assertEquals(last.id, "right")
     assertEquals(last.time, "结束")
     assertEquals(last.seconds, 25)
-    assertEquals(last.pos, 48 + 25 * 60)
+    assert(last.pos > 48 + 25 * 60, "结束线应在所有前置参考线右侧")
+    assert(
+        last.pos > Math.max(...phase.data!.opBlocks.map((op) => op.pos)),
+        "结束线应在所有操作块右侧",
+    )
     assertEquals(timings, [
-        { refLineId: "end", seconds: 25 },
+        { refLineId: "round1", seconds: 25 },
+        { refLineId: "right", seconds: 25 },
     ])
 })
 
@@ -764,7 +769,7 @@ Deno.test("排轴：按站位分组铺开，1 号位排完再排 2、3 号位", 
         phase.data!.opBlocks.map((op) => op.trackIndex),
         [0, 0, 1, 1, 2, 2],
     )
-    assertEquals(phase.data!.refLines.length, 1)
+    assertEquals(phase.data!.refLines.length, 2)
 })
 
 Deno.test("排轴：多层轴按轮次铺开，每轮边界带轴长标签", () => {
@@ -825,18 +830,27 @@ Deno.test("排轴：多层轴按轮次铺开，每轮边界带轴长标签", () 
     // 两轮的伤害都进来了（不再只转 activeRound）
     assertEquals(entries.length, 2)
     assertEquals(entries.map((e) => e.hitName), ["R1", "R2"])
-    // 只保留中间轮次边界与收尾线
+    // 保留每轮记点线与收尾线
     assertEquals(
         data.refLines.filter((l) => l.time !== "").map((l) => l.time),
-        ["+22s", "结束"],
+        ["+22s", "+25s", "结束"],
     )
     assertEquals(data.damageBlocks.length, 2)
     assertEquals(data.damageBlocks.every((b) => b.sourceType === "op"), true)
     // 计时点按累计轴长：22 → 47
     assertEquals(timings, [
         { refLineId: "round1", seconds: 22 },
-        { refLineId: "end", seconds: 47 },
+        { refLineId: "round2", seconds: 47 },
+        { refLineId: "right", seconds: 47 },
     ])
+    const endLine = data.refLines.find((line) => line.id === "right")!
+    assert(
+        endLine.pos > Math.max(
+            ...data.opBlocks.map((op) => op.pos),
+            ...data.refLines.filter((l) => l.id !== "right").map((l) => l.pos),
+        ),
+        "结束线应在所有操作块与前置参考线右侧",
+    )
 })
 
 Deno.test("排轴：条目多时操作块仍落在工具箱 MAX_POS 内", () => {
@@ -866,7 +880,12 @@ Deno.test("排轴：条目多时操作块仍落在工具箱 MAX_POS 内", () => 
         opBlocks.every((op) => op.pos <= MAX_POS),
         `操作块 pos 不应超过 ${MAX_POS}`,
     )
-    assertEquals(phase.data!.refLines.length, 1)
+    assertEquals(phase.data!.refLines.length, 2)
+    const endLine = phase.data!.refLines.find((line) => line.id === "right")!
+    assert(
+        endLine.pos > Math.max(...opBlocks.map((op) => op.pos)),
+        "结束线应在所有操作块右侧",
+    )
 })
 
 Deno.test("排轴：效应独立占块，处决与响应共用同一个操作块", () => {

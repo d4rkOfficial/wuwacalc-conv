@@ -122,8 +122,9 @@
 | 操作块共享 | 同一技能的倍率、`（额外）`、分裂命中共用；处决与响应与前一条非效应非直伤共用 |
 | 伤害块轨道 | 固定为末轨 `伤害绑定`（`trackIndex = 3`）                                    |
 | 伤害块来源 | `sourceType: 'op'`，`sourceId` 指向操作块                                    |
-| 参考线     | 只输出时长线：中间轮次边界（`+Ns`）与末尾 `结束` 线                          |
-| 参考线秒数 | 轮次边界写累计轴长；`analysis.timings` 收录所有 `seconds > 0` 的参考线       |
+| 记点参考线 | 每轮边界输出一条 `roundN`（标签 `+Ns`），秒数为累计轴长                      |
+| 结束线     | id 固定 `right`，标签 `结束`，位置在所有操作块与前置参考线右侧并额外留白     |
+| 参考线秒数 | `analysis.timings` 收录所有轮次线与结束线（`seconds > 0`）                   |
 | 附件字段   | `roundIndex` 记录条目所在轮次                                                |
 
 #### 伤害条目派生
@@ -218,14 +219,14 @@ id）、`skillNames`、`damageType`、`alsoAsEffect` 等字段。
 v2 工程 `project.json` 本身为椰果工程格式，`convertV2Project`
 保留信封版本与工程数据，执行以下处理。
 
-| 步骤         | 内容                                                                                                                             |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| 深拷贝       | 复制工程后改写，避免污染上游缓存                                                                                                 |
-| 伤害类型回填 | 从拉表 `damageEntryDamageTypes` 按条目 id 取并集写入 `skillHits[].damageTypes`；缺失的类型用 seed `damageTypes` 与工坊 info 兜底 |
-| 排轴         | 伤害块按原来源与角色轨分组生成无键位操作块；`key: ''`，`desc` 为倍率名；参考线只保留有名称、有秒数、轮次与收尾线                 |
-| 对比变体     | `comparison` 至少 2 个点时写入 `project.comparison`，并给武器 Buff 补 `refinement ≥ 1` 规则                                      |
-| 条件兼容     | 由 `buff.rules` 派生 `buff.condition`，保留 `rules`                                                                              |
-| 统计         | 返回参考线、操作块、伤害块、伤害条目、Buff 数与带类型的命中数                                                                    |
+| 步骤         | 内容                                                                                                                                                      |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 深拷贝       | 复制工程后改写，避免污染上游缓存                                                                                                                          |
+| 伤害类型回填 | 从拉表 `damageEntryDamageTypes` 按条目 id 取并集写入 `skillHits[].damageTypes`；缺失的类型用 seed `damageTypes` 与工坊 info 兜底                          |
+| 排轴         | 伤害块按原来源与角色轨分组生成无键位操作块；`key: ''`，`desc` 为倍率名；参考线保留记点线，结束线统一为 `right` 并放在最右侧，同步 `analysis.timings` 引用 |
+| 对比变体     | `comparison` 至少 2 个点时写入 `project.comparison`，并给武器 Buff 补 `refinement ≥ 1` 规则                                                               |
+| 条件兼容     | 由 `buff.rules` 派生 `buff.condition`，保留 `rules`                                                                                                       |
+| 统计         | 返回参考线、操作块、伤害块、伤害条目、Buff 数与带类型的命中数                                                                                             |
 
 操作块分组键为 `${sourceType}:${sourceId}:${trackIndex}`；角色轨优先按
 `skillHits[].character` 或 `nonDirectEntries[].character` 在 `project.team`

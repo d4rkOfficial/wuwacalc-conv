@@ -74,8 +74,15 @@ const timelinePosOf = (seconds: number): number => {
 /** 末尾追加的收尾参考线文案（与工具箱默认的 `right` 线一致） */
 export const END_REF_LINE_LABEL = "结束"
 
-/** 收尾参考线的固定 id */
-export const END_REF_LINE_ID = "end"
+/** 收尾参考线的固定 id（工具箱识别为结束线） */
+export const END_REF_LINE_ID = "right"
+
+/** 结束线右侧额外留白（与工具箱 `RIGHT_EXTRA` 一致） */
+export const END_REF_LINE_EXTRA = 500
+
+/** 结束线位置：在所有操作块、前置参考线与工具箱默认右边界之后 */
+export const endRefLinePos = (...positions: number[]): number =>
+    Math.max(MAX_POS, ...positions) + END_REF_LINE_EXTRA
 
 /**
  * 伤害块固定挂在**最后一轨「伤害绑定」**上。
@@ -1485,7 +1492,7 @@ export const convertTimelinePhase = (
         sharesGroupWith(item, items[index - 1])
     )
 
-    // 参考线只负责时长：每轮边界（最后一轮之前）+ 末尾「结束」。
+    // 参考线只负责时长：每轮边界（记点参考线）+ 末尾「结束」。
     const lastRound = roundBounds[roundBounds.length - 1]
     let totalSeconds = lastRound?.endSeconds ??
         items[items.length - 1]?.seconds ?? 0
@@ -1497,7 +1504,6 @@ export const convertTimelinePhase = (
     }
     for (let index = 0; index < roundBounds.length; index++) {
         const bound = roundBounds[index]
-        if (index === roundBounds.length - 1) break
         refLines.push({
             id: `round${index + 1}`,
             time: `+${Math.round(bound.duration)}s`,
@@ -1505,12 +1511,6 @@ export const convertTimelinePhase = (
             seconds: bound.endSeconds,
         })
     }
-    refLines.push({
-        id: END_REF_LINE_ID,
-        time: END_REF_LINE_LABEL,
-        pos: timelinePosOf(totalSeconds),
-        ...(totalSeconds > 0 ? { seconds: totalSeconds } : {}),
-    })
 
     let currentOp: CoconutOpBlock | null = null
     for (const [index, item] of items.entries()) {
@@ -1659,6 +1659,17 @@ export const convertTimelinePhase = (
 
         damageBlocks.push(block)
     }
+
+    // 结束线放在所有操作块与前置参考线的右侧
+    refLines.push({
+        id: END_REF_LINE_ID,
+        time: END_REF_LINE_LABEL,
+        pos: endRefLinePos(
+            ...opBlocks.map((op) => op.pos),
+            ...refLines.map((line) => line.pos),
+        ),
+        ...(totalSeconds > 0 ? { seconds: totalSeconds } : {}),
+    })
 
     return {
         phase: {

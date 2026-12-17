@@ -176,8 +176,14 @@ Deno.test("v2 排轴：生成无键位操作块，同来源共块，参考线只
         [out.opBlocks[0].id, out.opBlocks[1].id, out.opBlocks[1].id],
     )
     deepStrictEqual(out.damageBlocks.map((b) => b.id), ["d0", "d1", "d2"])
-    // 空名逐技能参考线被丢弃，只剩带时长的 +25s 线
-    deepStrictEqual(out.refLines.map((line) => line.id), ["r2"])
+    // 空名逐技能参考线被丢弃，保留 +25s 线并生成右侧结束线
+    deepStrictEqual(out.refLines.map((line) => line.id), ["r2", "right"])
+    const endLine = out.refLines[out.refLines.length - 1]
+    strictEqual(endLine.name, "结束")
+    strictEqual(
+        endLine.pos > Math.max(...out.opBlocks.map((op) => op.pos), 240),
+        true,
+    )
 })
 
 Deno.test("v2 排轴：官方自带的带键位 op 块不再沿用，条目 identity 不变", () => {
@@ -244,6 +250,89 @@ Deno.test("v2 排轴：没有参考线也能生成操作块", () => {
     strictEqual(out.damageBlocks[0].sourceType, "op")
     strictEqual(out.damageBlocks[0].sourceId, out.opBlocks[0].id)
     strictEqual(out.opBlocks[0].desc, "")
+})
+
+Deno.test("v2 工程适配：记点参考线保留，结束线改为 right 并同步 timings", () => {
+    const file = {
+        version: 7,
+        exportedAt: 1,
+        project: {
+            id: "MC-AAAAAA",
+            name: "方案 A",
+            createdAt: 1,
+            version: 7,
+            team: [{ character: "心" }],
+            buffs: [],
+            phases: {
+                team: { locked: true, data: null },
+                timeline: {
+                    locked: true,
+                    data: {
+                        refLines: [
+                            { id: "r0", pos: 0 },
+                            { id: "customTime", pos: 100 },
+                            {
+                                id: "round1",
+                                name: "+25s",
+                                pos: 120,
+                                seconds: 25,
+                            },
+                            {
+                                id: "end",
+                                name: "结束",
+                                pos: 240,
+                                seconds: 25,
+                            },
+                        ],
+                        opBlocks: [],
+                        damageBlocks: [{
+                            id: "d0",
+                            trackIndex: 3,
+                            sourceType: "ref",
+                            sourceId: "r0",
+                            skillHits: [{
+                                hitName: "普攻一段",
+                                skillType: "常态攻击",
+                                ratio: "100%",
+                                element: "导电",
+                                character: "心",
+                                damageTypes: ["普攻伤害"],
+                            }],
+                            nonDirectEntries: [],
+                        }],
+                    },
+                },
+                calculation: { locked: true, data: {} },
+                config: { locked: true, data: null },
+            },
+            analysis: {
+                timings: [
+                    { refLineId: "customTime", seconds: 10 },
+                    { refLineId: "round1", seconds: 25 },
+                    { refLineId: "end", seconds: 25 },
+                ],
+            },
+        },
+    }
+    const result = convertV2Project(file as never, {})
+    const tl = result.file.project.phases.timeline.data!
+    deepStrictEqual(tl.refLines.map((line) => line.id), [
+        "customTime",
+        "round1",
+        "right",
+    ])
+    const endLine = tl.refLines[tl.refLines.length - 1]
+    strictEqual(endLine.name, "结束")
+    strictEqual(
+        endLine.pos > Math.max(...tl.opBlocks.map((op) => op.pos), 120),
+        true,
+    )
+    deepStrictEqual(result.file.project.analysis?.timings, [
+        { refLineId: "customTime", seconds: 10 },
+        { refLineId: "round1", seconds: 25 },
+        { refLineId: "right", seconds: 25 },
+    ])
+    strictEqual(result.stats.refLines, 3)
 })
 
 // ── 伤害类型回填 ──────────────────────────────────────────────────────────────
