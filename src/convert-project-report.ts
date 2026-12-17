@@ -1,9 +1,8 @@
 /**
  * 人类可读的转换报告。
  *
- * 纯函数：输入转换四阶段的结果（可选地再传入双引擎对比），输出
- * 每个伤害条目绑定了哪些 Buff、每个乘区汇总成多少，以及鸣算屋 / 椰果工具箱两边
- * 逐技能、逐乘区的差异。报告本身不跑计算引擎，也不改变工程。
+ * 纯函数：输入转换四阶段的结果，输出每个伤害条目绑定了哪些 Buff、
+ * 每个乘区汇总成多少。报告本身不跑计算引擎，也不改变工程。
  */
 
 import { inferEntryDamageTypes } from "./convert-project/calculation.ts"
@@ -14,11 +13,6 @@ import type {
     CoconutBuffInstance,
     CoconutBuffZone,
 } from "./convert-project/types.ts"
-import type {
-    CoconutSkillSnapshot,
-    ReportEngineComparison,
-    ReportEngineSkill,
-} from "./convert-project-report-engine.ts"
 import { portraitNames } from "./portrait-art.ts"
 import { renderReportView, type ReportCompareRow } from "./report-view.ts"
 
@@ -75,8 +69,6 @@ export interface ReportEntry {
     ratio: string
     hits: number
     kind: "direct" | "effect" | "tuneBreak" | "tuneResponse"
-    /** 该条目所属时间线块的「鸣算屋 vs 椰果工具箱」技能合计对比 */
-    engine?: ReportEngineSkill
     buffs: ReportBuff[]
     zones: ReportZone[]
 }
@@ -97,6 +89,7 @@ export interface ProjectReport {
     }[]
     stages: {
         refLines: number
+        opBlocks: number
         damageBlocks: number
         entries: number
         buffs: number
@@ -112,26 +105,6 @@ export interface ProjectReport {
         memberConfigs: string[]
     }[]
     selectedConfigIndex?: number
-    engine?: ReportEngineComparison
-    /** 浏览器本地重算：W 侧 iframe + 线上椰果工具箱 fast-calc iframe */
-    localRecompute?: {
-        code: string
-        /** 转换后的工程文件下载地址（备用入口） */
-        projectUrl?: string
-        /** 转换后的工程对象；报告页直接 postMessage 给 fast-calc iframe，避免二次拉取 */
-        project?: unknown
-        /** 线上椰果工具箱 fast-calc 地址 */
-        toolboxUrl?: string
-        /** 当前档位的整队链阶配置，浏览器重算 W 时同步改写 payload */
-        memberConfigs?: string[]
-        coconutMs?: number
-        coconutSkills?: CoconutSkillSnapshot[]
-    }
-    timings?: {
-        coconutMs?: number
-        wuwaMs?: number | null
-        wuwaMode?: "snapshot" | "local"
-    }
     markdown: string
 }
 
@@ -148,57 +121,6 @@ const zoneLabel = (zoneId: string): string => ZONE_LABELS[zoneId] ?? zoneId
 
 const zoneUnit = (zoneId: string): string =>
     NON_PERCENT_ZONES.has(zoneId) ? "点" : "%"
-
-const pctOf = (value: number): string =>
-    Number.isFinite(value)
-        ? `${value >= 0 ? "+" : ""}${(value * 100).toFixed(3)}%`
-        : "∞"
-
-const numberText = (value: number): string =>
-    Number.isFinite(value) ? value.toFixed(2) : "∞"
-
-const engineStatusLabel = (status: string): string =>
-    status === "match" ? "一致" : status === "warn" ? "小偏差" : "异常"
-
-const ENGINE_ZONE_LABELS: Record<string, string> = {
-    attack: "攻击",
-    hp: "生命",
-    def: "防御",
-    baseMult: "倍率",
-    dmgBonus: "增伤",
-    deepen: "加深",
-    vulnerability: "易伤",
-    resistance: "抗性",
-    defense: "防御乘区",
-    critRate: "暴击率",
-    critDmg: "暴击伤害",
-    critExpect: "双暴期望",
-    multBoost: "倍率提升",
-    multAdd: "倍率追加",
-}
-
-const engineZoneLabel = (name: string): string =>
-    ENGINE_ZONE_LABELS[name] ?? name
-
-const ENGINE_PERCENT_POINTS = new Set(["critRate", "critDmg", "multAdd"])
-const ENGINE_FLAT_ZONES = new Set(["attack", "hp", "def"])
-
-const engineZoneValue = (name: string, value: number): string => {
-    if (ENGINE_FLAT_ZONES.has(name)) return value.toFixed(2)
-    if (ENGINE_PERCENT_POINTS.has(name)) return `${value.toFixed(2)}%`
-    return value.toFixed(4)
-}
-
-const engineZoneDelta = (name: string, value: number): string => {
-    if (!Number.isFinite(value)) return "∞"
-    if (ENGINE_FLAT_ZONES.has(name)) {
-        return `${value >= 0 ? "+" : ""}${value.toFixed(2)}`
-    }
-    if (ENGINE_PERCENT_POINTS.has(name)) {
-        return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`
-    }
-    return `${value >= 0 ? "+" : ""}${value.toFixed(4)}`
-}
 
 const matchesZone = (
     zone: CoconutBuffZone,
@@ -298,76 +220,6 @@ const markdownOf = (report: Omit<ProjectReport, "markdown">): string => {
         )
     })
     lines.push("")
-    const engine = report.engine
-    if (engine?.available) {
-        lines.push("## 引擎对比（鸣算屋快照 vs 椰果工具箱）")
-        lines.push("")
-        lines.push("| 范围 | 鸣算屋 | 椰果工具箱 | 偏差 |")
-        lines.push("| --- | ---: | ---: | ---: |")
-        const totalRow = (
-            label: string,
-            item: { wuwa: number; coconut: number; rel: number },
-        ) => {
-            lines.push(
-                `| ${label} | ${numberText(item.wuwa)} | ${
-                    numberText(item.coconut)
-                } | ${pctOf(item.rel)} |`,
-            )
-        }
-        totalRow("总伤", engine.total)
-        totalRow("直伤", engine.direct)
-        totalRow("非直伤", engine.special)
-        lines.push("")
-        lines.push("### 角色合计")
-        lines.push("")
-        lines.push("| 角色 | 鸣算屋 | 椰果工具箱 | 偏差 | 状态 |")
-        lines.push("| --- | ---: | ---: | ---: | --- |")
-        for (const member of engine.members) {
-            lines.push(
-                `| ${member.character} | ${numberText(member.wuwa)} | ${
-                    numberText(member.coconut)
-                } | ${pctOf(member.rel)} | ${
-                    engineStatusLabel(member.status)
-                } |`,
-            )
-        }
-        lines.push("")
-        if (engine.detailed) {
-            lines.push("### 逐技能")
-            lines.push("")
-            lines.push(
-                "| 角色 | 技能 | 鸣算屋 | 椰果工具箱 | 偏差 | 状态 | 差异乘区 |",
-            )
-            lines.push("| --- | --- | ---: | ---: | ---: | --- | --- |")
-            for (
-                const skill of [...engine.skills].sort((a, b) =>
-                    Math.abs(b.rel) - Math.abs(a.rel)
-                )
-            ) {
-                const zones = skill.zones
-                    .map((zone) =>
-                        `${engineZoneLabel(zone.name)} ${
-                            engineZoneValue(zone.name, zone.wuwa)
-                        } → ${engineZoneValue(zone.name, zone.coconut)} (${
-                            engineZoneDelta(zone.name, zone.delta)
-                        })`
-                    )
-                    .join("<br>") || "-"
-                lines.push(
-                    `| ${skill.character} | ${skill.wuwaName} | ${
-                        numberText(skill.wuwaDamage)
-                    } | ${numberText(skill.coconutDamage)} | ${
-                        pctOf(skill.rel)
-                    } | ${engineStatusLabel(skill.status)} | ${zones} |`,
-                )
-            }
-            lines.push("")
-        }
-        if (engine.note) {
-            lines.push(`> ${engine.note}`)
-            lines.push("")
-        }
-    }
     lines.push("## 伤害条目")
     lines.push("")
     for (const entry of report.entries) {
@@ -382,15 +234,6 @@ const markdownOf = (report: Omit<ProjectReport, "markdown">): string => {
                 entry.element || "-"
             }`,
         )
-        if (entry.engine) {
-            lines.push(
-                `- 引擎：${numberText(entry.engine.wuwaDamage)} → ${
-                    numberText(entry.engine.coconutDamage)
-                }（${pctOf(entry.engine.rel)}，${
-                    engineStatusLabel(entry.engine.status)
-                }）`,
-            )
-        }
         lines.push("")
         lines.push("| 乘区 | 汇总 | 来源 |")
         lines.push("| --- | --- | --- |")
@@ -436,7 +279,6 @@ export const buildProjectReport = (
     code: string,
     detailTitle: string,
     parts: ConvertedProjectParts,
-    engine?: ReportEngineComparison,
     authorNote?: string,
 ): ProjectReport => {
     const calc = parts.calculation.phase.data
@@ -498,9 +340,6 @@ export const buildProjectReport = (
                     : entry.isTuneResponse
                     ? "tuneResponse"
                     : "direct",
-                ...(engine?.byBlock[entry.sourceTimelineBlockId]
-                    ? { engine: engine.byBlock[entry.sourceTimelineBlockId] }
-                    : {}),
                 buffs,
                 zones: aggregateZones(entry, buffs, damageTypes),
             }
@@ -545,6 +384,7 @@ export const buildProjectReport = (
         })),
         stages: {
             refLines: parts.timeline.phase.data?.refLines.length ?? 0,
+            opBlocks: parts.timeline.phase.data?.opBlocks.length ?? 0,
             damageBlocks: parts.timeline.phase.data?.damageBlocks.length ?? 0,
             entries: parts.timeline.entries.length,
             buffs: (calc?.buffSets ?? parts.calculation.buffs).length,
@@ -552,7 +392,6 @@ export const buildProjectReport = (
         },
         entries,
         buffs,
-        ...(engine ? { engine } : {}),
     }
     return { ...report, markdown: markdownOf(report) }
 }
@@ -620,19 +459,9 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
         }
     })
 
-    const engine = report.engine
-    const ok = engine?.available
-        ? Math.abs(engine.total.rel) < 0.005
-        : true
-    const verdictLabel = engine?.available
-        ? (ok ? "总伤一致" : "总伤有偏差")
-        : "转换完成"
-    const verdictHeadline = engine?.available
-        ? "鸣潮屋 " + numberText(engine.total.wuwa) +
-            " vs 椰果工具箱 " + numberText(engine.total.coconut) +
-            "（偏差 " + pctOf(engine.total.rel) + "）"
-        : "伤害条目 " + report.entries.length +
-            " 已完整映射，Buff " + report.stages.buffs + " 条"
+    const verdictLabel = "转换完成"
+    const verdictHeadline = "伤害条目 " + report.entries.length +
+        " 已完整映射，Buff " + report.stages.buffs + " 条"
 
     // 对比卡：转换结果三项，字段与顺序与 v2 完全一致。
     // v1 是四阶段转换，时序块（damageBlocks）即承载操作语义的操作块。
@@ -649,8 +478,8 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
         },
         {
             label: "操作块",
-            value: report.stages.damageBlocks + " 个",
-            note: "时序块 · 不改伤害",
+            value: report.stages.opBlocks + " 个",
+            note: "无键位操作块 · desc 为倍率名",
         },
     ]
 
@@ -669,11 +498,11 @@ export const renderProjectReportHtml = (report: ProjectReport): string => {
         meta: [
             "分享码 <code>" + escapeHtml(report.code) + "</code>",
             escapeHtml(report.generatedAt),
-            engine?.available ? "双引擎快照审计" : "转换映射报告",
+            "转换映射报告",
         ],
         team,
         verdictLabel,
-        verdictOk: ok,
+        verdictOk: true,
         verdictHeadline,
         compare,
         cardNames,

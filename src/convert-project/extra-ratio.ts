@@ -33,6 +33,7 @@ import {
     TEAM_SIZE,
     type WuwaCalcMember,
     type WuwaCalcProjectPayload,
+    type WuwaCalcSpecialCharacter,
 } from "./types.ts"
 
 /** 队伍级 buff 被复制进成员列表时的 id 前缀（`tm_<原 id>`） */
@@ -140,6 +141,62 @@ export const collectMultAddEffects = (
             push(buff, memberIndex)
         }
     })
+    for (
+        const { character, ownerIndex } of specialCharacterSnapshots(payload)
+    ) {
+        for (const buff of (character.buffs ?? []) as BuffLike[]) {
+            push(buff, ownerIndex)
+        }
+    }
+    return result
+}
+
+/**
+ * 取全工程出现过的「特殊技能角色快照」。
+ *
+ * 特殊技能面板会在顶层 `specialSkills.characters` 与每轮
+ * `cycleConfig.rounds[].specialSkills.characters` 里存一份独立快照。
+ * 这里把各份快照都取出来（同一 Buff id 后续按先到先得去重），
+ * 并把角色快照归属到对应的队伍站位。
+ */
+export const specialCharacterSnapshots = (
+    payload: WuwaCalcProjectPayload | null | undefined,
+): { character: WuwaCalcSpecialCharacter; ownerIndex: number }[] => {
+    const members = (payload?.members ?? []).slice(0, TEAM_SIZE)
+    const result: {
+        character: WuwaCalcSpecialCharacter
+        ownerIndex: number
+    }[] = []
+    const seenCharacters = new Set<string>()
+    const pushCharacters = (
+        characters: WuwaCalcSpecialCharacter[] | null | undefined,
+    ) => {
+        for (const [index, character] of (characters ?? []).entries()) {
+            const id = optionalString(character?.id) ??
+                optionalString(character?.name) ?? ""
+            const name = optionalString(character?.name) ?? ""
+            const ownerIndex = members.findIndex((member) =>
+                (id && optionalString(member?.characterId) === id) ||
+                (name && optionalString(member?.name) === name)
+            )
+            const slot = ownerIndex >= 0
+                ? ownerIndex
+                : index < TEAM_SIZE
+                ? index
+                : -1
+            if (slot < 0) continue
+            const key = `${slot}:${id}:${name}`
+            if (seenCharacters.has(key)) continue
+            seenCharacters.add(key)
+            result.push({ character, ownerIndex: slot })
+        }
+    }
+    pushCharacters(payload?.specialSkills?.characters)
+    for (const member of members) {
+        for (const round of member?.cycleConfig?.rounds ?? []) {
+            pushCharacters(round?.specialSkills?.characters)
+        }
+    }
     return result
 }
 
@@ -194,6 +251,14 @@ export const globalBuffActiveOf = (
     ) {
         const id = optionalString(buff?.id)
         if (id) ids.add(id)
+    }
+    for (const { character } of specialCharacterSnapshots(payload)) {
+        for (
+            const buff of (character.buffs ?? []) as { id?: unknown }[]
+        ) {
+            const id = optionalString(buff?.id)
+            if (id) ids.add(id)
+        }
     }
     for (const id of ids) {
         const mirror = id.startsWith("tm_") ? id.slice(3) : `tm_${id}`

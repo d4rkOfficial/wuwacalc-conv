@@ -9,26 +9,20 @@
  * 总伤与 v2 官方目录里的 `total` **逐位一致**（MC-23GLXE：1,844,682 / 1,844,682）。
  * 所以 v2 不需要重跑 v1 那套四阶段转换 —— 数据天然一致。
  *
- * ## 排轴：全部回到参考线
+ * ## 排轴：伤害条目挂无键位操作块，参考线只留时长
  *
- * 早先的版本会按 `skillHits[0]` 反查按键、把伤害块挂到 opBlocks 上；但当前工具箱的
- * 操作块轨道是「角色轨」，按键反查会整片落错轨或落在不存在的轨道上（详见问题报告）。
- * 现在**不再生成任何操作块**：
- *
- * - 官方工程自带的 `opBlocks` 一并清空；
- * - 原本挂在 `op` 上的伤害块按 `pos` 回绑同位置的参考线（没有同 pos 就取最近一条）。
+ * - 官方工程自带的带键位操作块不再沿用，按伤害块位置生成**无键位操作块**
+ *   （`key: ""`，`desc` 写倍率名），伤害块全部改挂到对应的操作块；
+ * - 参考线只保留确定时长用的轮次 / 结束线，空名的逐技能参考线丢弃。
  *
  * **数据一致性保证**：伤害条目 id 由 `damageBlock.id + skillType + hitName + baseType`
- * 派生（见 engines/coconut/damage-entries.ts），与 `sourceType` / `sourceId` 无关。
- * 因此从 `op` 回绑到 `ref` 不会改变任何伤害条目、Buff 绑定或总伤。
+ * 派生（工具箱 `buildDamageEntriesFromTimeline` 口径），与 `sourceType` / `sourceId` 无关。
+ * 因此改绑操作块不会改变任何伤害条目、Buff 绑定或总伤。
  */
 
 import { toEpochMillis } from "./utils.ts"
 import type { Bindings } from "./http.ts"
-import {
-    fetchV2Inputs,
-    fetchV2Project,
-} from "./wuwacalc-v2.ts"
+import { fetchV2Inputs, fetchV2Project } from "./wuwacalc-v2.ts"
 import { V2_PROJECT_CACHE_SECONDS } from "./wuwacalc-v2.ts"
 import { fetchWorkshopDamageTypes } from "./workshop-damage-types.ts"
 import { ratioBaseTypes } from "./convert-project/timeline.ts"
@@ -38,11 +32,12 @@ import {
     type WorkshopDamageTypeTable,
 } from "./convert-project/data/damage-types.ts"
 import type {
+    WuwaV2OpBlock,
     WuwaV2Project,
     WuwaV2ProjectFile,
     WuwaV2RefLine,
-    WuwaV2TimelineData,
     WuwaV2TierRef,
+    WuwaV2TimelineData,
 } from "./wuwacalc-v2-types.ts"
 
 /**
@@ -56,51 +51,101 @@ import type {
  */
 
 /**
- * 把伤害块全部锚回参考线，并清空操作块。
+ * 把所有伤害块改绑到无键位操作块，并清理只用于逐技能定位的参考线。
  *
- * - `sourceType: 'op'` 的伤害块按 `pos` 找同位置参考线；没有同 pos 取最近一条；
- *   连参考线都没有时补一条；
- * - 其余块原样保留；
- * - 所有块 id / 命中 / 非直伤数据不动（总伤与 Buff 绑定不受影响）。
+ * - 原来挂在 `op` / `ref` 上的伤害块，按原位置与角色轨生成无键位操作块
+ *   （`key: ""`，`desc` 放倍率名）；同一来源、同一角色的伤害块共用一个操作块；
+ * - 伤害块 id / 命中 / 非直伤数据不动（条目 identity 与 Buff 绑定不受影响）；
+ * - 参考线只保留有名字 / 有秒数 / 轮次与收尾线，空名的逐技能参考线丢弃。
  */
-export const collapseOpBlocksToRefLines = (
+export const rebindDamageBlocksToOpBlocks = (
     tl: WuwaV2TimelineData,
+    team: unknown[] = [],
 ): WuwaV2TimelineData => {
-    const refLines: WuwaV2RefLine[] = [...(tl.refLines ?? [])]
-    const posOfOp = new Map(
-        (tl.opBlocks ?? []).map((op) => [op.id, op.pos]),
+    const charIndex = new Map<string, number>()
+    team.slice(0, 3).forEach((slot, index) => {
+        const name = (slot as { character?: unknown } | null)?.character
+        if (typeof name === "string" && name) charIndex.set(name, index)
+    })
+    const oldOps = new Map(
+        (tl.opBlocks ?? []).map((op) => [op.id, op]),
     )
-    const refByPos = new Map<number, string>()
-    for (const ref of refLines) {
-        if (!refByPos.has(ref.pos)) refByPos.set(ref.pos, ref.id)
+    const oldRefs = new Map(
+        (tl.refLines ?? []).map((ref) => [ref.id, ref]),
+    )
+    const opBlocks: WuwaV2OpBlock[] = []
+    const groups = new Map<
+        string,
+        { op: WuwaV2OpBlock; names: string[] }
+    >()
+    const characterOf = (db: WuwaV2TimelineData["damageBlocks"][number]) =>
+        db.skillHits?.find((hit) => hit.character)?.character ??
+            db.nonDirectEntries?.find((entry) => entry.character)?.character ??
+            ""
+    const trackOf = (
+        db: WuwaV2TimelineData["damageBlocks"][number],
+    ): number => {
+        const index = charIndex.get(characterOf(db))
+        return index !== undefined ? index : 0
     }
-    const refIdFor = (pos: number): string => {
-        const same = refByPos.get(pos)
-        if (same) return same
-        let nearest: WuwaV2RefLine | undefined
-        for (const ref of refLines) {
-            if (
-                !nearest ||
-                Math.abs(ref.pos - pos) < Math.abs(nearest.pos - pos)
-            ) {
-                nearest = ref
-            }
+    const posOf = (
+        db: WuwaV2TimelineData["damageBlocks"][number],
+    ): number => {
+        if (db.sourceType === "op") {
+            return oldOps.get(db.sourceId)?.pos ?? 0
         }
-        if (nearest) return nearest.id
-        const id = `r${refLines.length}`
-        refLines.push({ id, pos })
-        refByPos.set(pos, id)
-        return id
+        return oldRefs.get(db.sourceId)?.pos ?? 0
     }
+    const cleanName = (name: string): string =>
+        name.replace(/（额外）$/, "").trim()
+
     const damageBlocks = (tl.damageBlocks ?? []).map((db) => {
-        if (db.sourceType !== "op") return db
+        const trackIndex = trackOf(db)
+        const key = `${db.sourceType}:${db.sourceId}:${trackIndex}`
+        let group = groups.get(key)
+        if (!group) {
+            const op: WuwaV2OpBlock = {
+                id: `op${opBlocks.length}`,
+                trackIndex,
+                pos: posOf(db),
+                key: "",
+                desc: "",
+                intro: false,
+                switchback: false,
+            }
+            opBlocks.push(op)
+            group = { op, names: [] }
+            groups.set(key, group)
+        }
+        for (const hit of db.skillHits ?? []) {
+            const name = cleanName(hit.hitName ?? "")
+            if (name) group.names.push(name)
+        }
+        for (const entry of db.nonDirectEntries ?? []) {
+            const name = cleanName(entry.name ?? "")
+            if (name) group.names.push(name)
+        }
         return {
             ...db,
-            sourceType: "ref" as const,
-            sourceId: refIdFor(posOfOp.get(db.sourceId) ?? 0),
+            sourceType: "op" as const,
+            sourceId: group.op.id,
         }
     })
-    return { ...tl, refLines, opBlocks: [], damageBlocks }
+    for (const group of groups.values()) {
+        group.op.desc = [...new Set(group.names)].join(" · ")
+    }
+    // 参考线：只留时长标记（有名字 / 有秒数 / 轮次线 / 收尾线）；
+    // 逐技能的空名参考线在伤害改挂操作块后不再需要。
+    const refLines: WuwaV2RefLine[] = (tl.refLines ?? []).filter((line) => {
+        const name = String(line.name ?? line.time ?? "").trim()
+        if (name) return true
+        if (line.seconds !== undefined && line.seconds !== null) return true
+        if (line.id === "end" || line.id === "right" || line.id === "left") {
+            return true
+        }
+        return /^round\d+$/.test(line.id)
+    })
+    return { ...tl, refLines, opBlocks, damageBlocks }
 }
 
 /**
@@ -271,7 +316,9 @@ const deriveConditionFromRules = (buff: any): void => {
         const charIdx = Number(rule?.charIdx) || 0
         const min = Number(rule?.min) || 0
         if (rule?.kind === "chain") chains.push({ charIdx, min })
-        else if (rule?.kind === "refinement") refinements.push({ charIdx, min: min || 1 })
+        else if (rule?.kind === "refinement") {
+            refinements.push({ charIdx, min: min || 1 })
+        }
     }
     if (!chains.length && !refinements.length) return
     buff.condition = {
@@ -285,6 +332,7 @@ export interface V2ConvertResult {
     file: WuwaV2ProjectFile
     stats: {
         refLines: number
+        opBlocks: number
         damageBlocks: number
         entries: number
         buffs: number
@@ -332,12 +380,13 @@ export const convertV2Project = (
         ),
         options.workshopDamageTypes,
     )
-    // 排轴：不生成操作块，原 op 块全部回绑参考线
-    const timeline = collapseOpBlocksToRefLines(typedTimeline)
+    // 排轴：伤害块改挂无键位操作块，参考线只留时长
+    const timeline = rebindDamageBlocksToOpBlocks(typedTimeline, project.team)
     const damageTypeHits = (timeline.damageBlocks ?? []).reduce(
         (sum, db) =>
             sum +
-            (db.skillHits ?? []).filter((hit) => hit.damageTypes?.length).length,
+            (db.skillHits ?? []).filter((hit) => hit.damageTypes?.length)
+                .length,
         0,
     )
 
@@ -351,7 +400,10 @@ export const convertV2Project = (
         phases: {
             ...phases,
             team: phases.team ?? { locked: true, data: null },
-            timeline: { ...(phases.timeline ?? { locked: true }), data: timeline },
+            timeline: {
+                ...(phases.timeline ?? { locked: true }),
+                data: timeline,
+            },
             calculation: phases.calculation ?? { locked: true, data: null },
             config: phases.config ?? { locked: true, data: null },
         },
@@ -367,7 +419,9 @@ export const convertV2Project = (
         buffSets?: unknown[]
     } | null
     for (const buff of calc?.buffSets ?? []) deriveConditionFromRules(buff)
-    for (const buff of (adapted.buffs ?? []) as unknown[]) deriveConditionFromRules(buff)
+    for (const buff of (adapted.buffs ?? []) as unknown[]) {
+        deriveConditionFromRules(buff)
+    }
 
     const outFile: WuwaV2ProjectFile = {
         version: file.version,
@@ -383,6 +437,7 @@ export const convertV2Project = (
         file: outFile,
         stats: {
             refLines: timeline.refLines.length,
+            opBlocks: timeline.opBlocks.length,
             damageBlocks: timeline.damageBlocks.length,
             entries: Object.keys(calcData.damageEntryBuffSetIds ?? {}).length,
             buffs: (adapted.buffs ?? calcData.buffSets ?? []).length,
@@ -405,7 +460,12 @@ export const fetchAndConvertV2 = async (
     /** 链/阶对比变体（来自目录多档 tier）；报告端可不传 */
     options: { comparison?: ComparisonPoint[] } = {},
 ): Promise<
-    | { ok: true; file: WuwaV2ProjectFile; title: string; stats: V2ConvertResult["stats"] }
+    | {
+        ok: true
+        file: WuwaV2ProjectFile
+        title: string
+        stats: V2ConvertResult["stats"]
+    }
     | { ok: false; response: Response }
 > => {
     const [projectRes, inputsRes] = await Promise.all([

@@ -83,7 +83,7 @@ export interface WuwaV2RefLine {
     seconds?: number
 }
 
-/** v2 工程的一条操作块（官方工程通常为空；本转换器不生成，并在导入时清空） */
+/** 转换后的无键位操作块（`key: ''`，`desc` 为倍率名）；官方自带的带键位操作块不再沿用 */
 export interface WuwaV2OpBlock {
     id: string
     trackIndex: number

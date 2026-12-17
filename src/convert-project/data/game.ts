@@ -52,6 +52,7 @@ export const NON_DIRECT_NAMES = {
     谐度破坏: "处决",
     震谐响应: "响应",
     骇破响应: "响应",
+    恒谐响应: "响应",
 } as const
 
 /** 鸣算屋 `damageType` → 椰果 `SKILL_TYPES` */
@@ -108,6 +109,7 @@ export const DAMAGE_TYPE_LABELS: Record<string, string> = {
     协同: "协同攻击伤害",
     协同攻击: "协同攻击伤害",
     效应: "效应伤害",
+    处决: "处决",
     其它: "其它类型伤害",
 }
 

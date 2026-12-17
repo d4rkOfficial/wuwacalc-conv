@@ -5,9 +5,10 @@
  * - 轴条目 = `members[i].phases[].skills[]`（直伤）∪ `rotationCatalog` 里未被引用的条目
  *   ∪ `specialSkills.items[]`（非直伤），统一按时间排序；
  * - **时间**来自 `rotationCatalog[].axisOffsetPx`，实测 `40px = 1 秒`；
- * - **不生成 `opBlocks`**；每个伤害/效应各占一条参考线，**处决与响应共用同一条参考线**；
- * - `refLines[].pos` 不代表真实时间，只按真实秒数等比铺开表达先后与间距；
- * - `refLines[].time` 写相对上一参考线的增量，形如 `+25s`。
+ * - 伤害条目绑定到**无键位操作块**（`key: ""`，`desc` 放倍率名）；
+ *   操作块落在角色轨上，伤害块仍挂「伤害绑定」末轨；
+ * - 参考线只用于确定时长：每轮边界与收尾线写累计秒数，不再为每个技能铺参考线；
+ * - 同一技能的技能本体 /（额外）/ 多 Hit 共用一个操作块。
  */
 
 import { optionalString, toInt } from "../utils.ts"
@@ -24,6 +25,7 @@ import {
     type CoconutDamageBlock,
     type CoconutDamageEntry,
     type CoconutNonDirectEntry,
+    type CoconutOpBlock,
     type CoconutPhaseState,
     type CoconutRefLine,
     type CoconutSkillHit,
@@ -35,33 +37,39 @@ import {
     type WuwaCalcMultComponent,
     type WuwaCalcProjectPayload,
     type WuwaCalcRotationEntry,
+    type WuwaCalcSpecialCharacter,
     type WuwaCalcSpecialSkillItem,
 } from "./types.ts"
 import {
     ACTION_SKILL_TYPES,
     EFFECT_ELEMENTS,
-    NON_DIRECT_NAMES,
     SCALE_SUFFIX,
     SKILL_TYPE_BY_DAMAGE_TYPE,
 } from "./data/game.ts"
 import { inferDamageTypesFromUpstream } from "./data/damage-types.ts"
+import {
+    getEffectBurstMultiplier,
+    getEffectMultiplier,
+    hasEffect,
+} from "./data/effects.ts"
 
 // ── 常量 ──────────────────────────────────────────────────────────────────────
 
 /** 上游轴的像素密度：实测 member0 最大 998px ↔ `axisDuration` 25s */
 export const UPSTREAM_PX_PER_SECOND = 40
 
-/**
- * 参考线**等距**排布，间距固定。
- *
- * 工具箱的 `pos` 不代表真实时间（早期遗留），所以不按真实秒数铺开；
- * 但整轴必须落在工具箱的 `MAX_POS`（`SIDE_PAD + MAX_TIME * PPS` = 10848）内，
- * 条数多时会等比收窄，保证一个工程内部仍然等距。
- */
-export const REF_LINE_STEP = 120
-
 /** 工具箱 `MAX_POS = SIDE_PAD + MAX_TIME * PPS` = 48 + 180 × 60 */
 export const MAX_POS = 10848
+
+/** 工具箱时间轴：1 秒 = 60px，左边界留白 48px */
+export const TIMELINE_PPS = 60
+export const TIMELINE_SIDE_PAD = 48
+
+const timelinePosOf = (seconds: number): number => {
+    const raw = TIMELINE_SIDE_PAD +
+        (Number.isFinite(seconds) ? seconds : 0) * TIMELINE_PPS
+    return Math.max(TIMELINE_SIDE_PAD, Math.min(MAX_POS, Math.round(raw)))
+}
 
 /** 末尾追加的收尾参考线文案（与工具箱默认的 `right` 线一致） */
 export const END_REF_LINE_LABEL = "结束"
@@ -225,10 +233,20 @@ const characterElement = (member: WuwaCalcMember): string => {
 /** `specialSkills` 的站位花名册：`id → 角色名` */
 const rosterNames = (payload: WuwaCalcProjectPayload | null | undefined) => {
     const map = new Map<string, string>()
-    for (const entry of payload?.specialSkills?.characters ?? []) {
-        const id = optionalString(entry?.id)
-        const name = optionalString(entry?.name)
-        if (id && name) map.set(id, name)
+    const push = (
+        characters: WuwaCalcSpecialCharacter[] | null | undefined,
+    ) => {
+        for (const entry of characters ?? []) {
+            const id = optionalString(entry?.id)
+            const name = optionalString(entry?.name)
+            if (id && name) map.set(id, name)
+        }
+    }
+    push(payload?.specialSkills?.characters)
+    for (const member of (payload?.members ?? []).slice(0, TEAM_SIZE)) {
+        for (const round of member?.cycleConfig?.rounds ?? []) {
+            push(round?.specialSkills?.characters)
+        }
     }
     return map
 }
@@ -355,42 +373,151 @@ const displayNameOf = (
     return candidates.find((name) => name) ?? ""
 }
 
-const normalizeNonDirect = (
+type NormalizedSpecial =
+    | {
+        kind: "nonDirect"
+        name: string
+        category: "处决" | "响应" | "效应"
+        baseMult?: number
+        element?: string
+    }
+    | {
+        kind: "coefficient"
+        name: string
+        skillType: string
+        ratio: string
+        element: string
+    }
+    | {
+        kind: "direct"
+        name: string
+        skillType: string
+        ratio: string
+        element: string
+    }
+
+const inferEffectType = (item: WuwaCalcSpecialSkillItem): string => {
+    const raw = optionalString(item.effectType) ?? ""
+    if (raw) return raw.replace(/效应$/, "")
+    const name = optionalString(item.name) ?? ""
+    for (const key of Object.keys(EFFECT_ELEMENTS)) {
+        if (name.includes(key)) return key
+    }
+    return ""
+}
+
+const describeSpecialItem = (
     item: WuwaCalcSpecialSkillItem,
-): {
-    name: string
-    category: "处决" | "响应" | "效应"
-    baseMult?: number
-    element?: string
-} | null => {
-    if (item.kind === "effect") {
-        const effectType = optionalString(item.effectType)
-        if (!effectType) return null
-        const rawName = optionalString(item.name)
-        // 「效应」是通用名，落规范名（聚爆效应）；具名效应（聚爆·普通光翼）保留原名，
-        // 否则会被当成同一条 13 层聚爆，倍率与条目数都会错。
+): NormalizedSpecial => {
+    const rawName = optionalString(item.name) ?? ""
+    const kind = optionalString(item.kind) ?? ""
+
+    if (kind === "effect") {
+        const effectType = inferEffectType(item)
+        const layers = toInt(item.effectLayers, 0)
         const generic = !rawName || rawName === "效应" ||
-            rawName === `${effectType}效应`
-        // 上游 `baseMult` 是百分比数值（1397.26 = 1397.26%），引擎内部按倍率用，要 /100
+            (effectType !== "" && rawName === `${effectType}效应`)
+        const name = generic && effectType
+            ? `${effectType}效应`
+            : rawName || (effectType ? `${effectType}效应` : "效应")
+        // 上游 `baseMult` 是百分比数值（1397.26 = 1397.26%），引擎内部按倍率用，要 /100。
         const rawBase = Number(item.baseMult ?? item.libraryBaseMult)
-        const baseMult = Number.isFinite(rawBase) ? rawBase / 100 : NaN
+        let baseMult = Number.isFinite(rawBase) && rawBase > 0
+            ? rawBase / 100
+            : undefined
+        if (baseMult === undefined) {
+            // 没给 baseMult 的效应（老快照 / 手写工程）按效应类型与层数查表推导；
+            // 电磁效应还要把爆发层那一段加回来。
+            const canonical = hasEffect(name)
+                ? name
+                : effectType
+                ? `${effectType}效应`
+                : name
+            const tableBase = getEffectMultiplier(canonical, layers)
+            const burst = effectType === "电磁"
+                ? getEffectBurstMultiplier(
+                    "电磁效应",
+                    toInt(item.effectBurstLayers, 0),
+                )
+                : 0
+            if (tableBase + burst > 0) baseMult = tableBase + burst
+        }
         const element = optionalString(item.element) ||
             EFFECT_ELEMENTS[effectType] || ""
         return {
-            name: generic ? `${effectType}效应` : rawName,
+            kind: "nonDirect",
+            name,
             category: "效应",
-            ...(Number.isFinite(baseMult) ? { baseMult } : {}),
+            ...(baseMult !== undefined ? { baseMult } : {}),
             ...(element ? { element } : {}),
         }
     }
 
-    const name = optionalString(item.name) ?? ""
-    for (const [canonical, category] of Object.entries(NON_DIRECT_NAMES)) {
-        if (name.includes(canonical)) return { name: canonical, category }
+    const looksExecution = kind === "execution" ||
+        /处决|响应|震谐|骇破|恒谐/.test(rawName)
+    if (looksExecution) {
+        const rawBase = Number(item.baseMult ?? item.libraryBaseMult)
+        const basePercent = Number.isFinite(rawBase) && rawBase > 0
+            ? rawBase
+            : undefined
+        // 恒谐响应无视防御，必须走工具箱的「响应」公式（constantTune）；
+        // 其余处决 / 响应用同一套系数基值（偏谐系数）。
+        if (rawName.includes("恒谐")) {
+            return {
+                kind: "nonDirect",
+                name: "恒谐响应",
+                category: "响应",
+            }
+        }
+        const isResponseName = /响应|震谐|骇破/.test(rawName)
+        // 老快照里没有 baseMult 的响应：保留原有规范名，交给工具箱按技能表查倍率
+        if (isResponseName && basePercent === undefined) {
+            const canonical = rawName.includes("骇破")
+                ? "骇破响应"
+                : rawName.includes("震谐")
+                ? "震谐响应"
+                : "响应"
+            return {
+                kind: "nonDirect",
+                name: canonical,
+                category: "响应",
+            }
+        }
+        const plainExecution = !rawName || rawName === "处决" ||
+            rawName === "谐度破坏"
+        const standardExecution = plainExecution &&
+            (basePercent === undefined || Math.abs(basePercent - 1600) < 1e-9)
+        if (standardExecution) {
+            return {
+                kind: "nonDirect",
+                name: "谐度破坏",
+                category: "处决",
+            }
+        }
+        // 任意具名处决 / 响应（震谐·强化光翼、震谐响应·光谱解析、莫宁·响应震谐…）：
+        // 上游给的是明确倍率，工具的非直伤「处决」只认 1600%、「响应」又要靠
+        // 角色技能表反查关键字（自定义名称经常查不到）。直接用「偏谐系数」直伤
+        // 承载上游倍率与名字，公式仍是 tuneBreak（系数基类），数值与显示都准确。
+        const targetPercent = basePercent ?? 1600
+        return {
+            kind: "coefficient",
+            name: rawName || "处决",
+            skillType: optionalString(item.skillType) || "谐度破坏",
+            ratio: `${roundNumber(targetPercent)}%偏谐系数`,
+            element: "物理",
+        }
     }
-    // 上游把处决统一叫「处决」
-    if (name === "处决") return { name: "谐度破坏", category: "处决" }
-    return null
+
+    // 其它未知特殊条目（如「欺骗程式·运动失能」）按直伤落，别丢伤害
+    const name = optionalString(item.name) ??
+        optionalString(item.libraryKey) ?? ""
+    return {
+        kind: "direct",
+        name,
+        skillType: optionalString(item.skillType) ?? "",
+        ratio: toRatio(null, item.baseMult, undefined),
+        element: "",
+    }
 }
 
 /**
@@ -629,111 +756,230 @@ const collectMemberItems = (
         }
     }
 
-    // 2) 非直伤：specialSkills 里属于本站位的条目
+    // 2) 非直伤 / 系数类特殊条目：specialSkills 里属于本站位的条目
+    const putState = (
+        target: Record<string, number>,
+        id: string,
+        value: unknown,
+    ) => {
+        const n = Number(value)
+        if (!Number.isFinite(n)) return
+        target[id] = n
+        if (id.startsWith("tm_")) target[id.slice(3)] = n
+        else target["tm_" + id] = n
+    }
+    const putActive = (
+        target: Record<string, boolean>,
+        id: string,
+        value: boolean,
+    ) => {
+        target[id] = value
+        if (id.startsWith("tm_")) target[id.slice(3)] = value
+        else target["tm_" + id] = value
+    }
     for (const item of source.specialSkills) {
         if (toInt(item?.sourceRosterSlot, -1) !== trackIndex) continue
-        // 非直伤只在**当前轮**的目录里查得到位置，多层轴时归到该轮起点之后
+        // 位置：优先关联到本轮目录条目；没有关联时放到本轮起点
         const linkedCatalogId = optionalString(item.linkedCatalogId) ?? ""
-        // 高难循环轴里的处决/效应常常没有 `linkedCatalogId`（不在技能目录里），
-        // 不能因此丢掉：放到该轮起点，伤害与位置无关，但条目必须存在。
         const linkedEntry = linkedCatalogId
             ? catalog.get(linkedCatalogId)
             : undefined
         const px = linkedEntry ? secondsOf(linkedEntry, 0) : secondsBase
-        const normalized = normalizeNonDirect(item)
-        if (!normalized) {
-            // 认不出来的特殊技能（如「欺骗程式·运动失能」）按直伤落，别丢伤害
-            const name = optionalString(item.libraryKey) ??
-                optionalString(item.name) ?? ""
+        const normalized = describeSpecialItem(item)
+        const ownerSlot = toInt(item.sourceRosterSlot, trackIndex)
+        // 特殊技能面板自己的角色快照：携带特殊技能专属 Buff 与层数
+        const specialCharacter = source.specialCharacters.find((entry) =>
+            (optionalString(entry?.id) &&
+                optionalString(entry?.id) ===
+                    optionalString(item.characterId)) ||
+            (optionalString(entry?.name) &&
+                optionalString(entry?.name) ===
+                    (roster.get(optionalString(item.characterId) ?? "") ??
+                        character))
+        ) ?? source.specialCharacters[ownerSlot] ??
+            source.specialCharacters[trackIndex]
+
+        // 特殊技能快照里的集谐 Buff 通过 personalSourceId 指向成员列表里的同名 Buff；
+        // 两者代表同一层数，特殊条目只该吃快照这一份（且快照可能是 6 链增强版 0.144）。
+        const replacedMemberIds = new Set<string>()
+        for (
+            const specialBuff of (specialCharacter?.buffs ?? []) as {
+                id?: string
+                category?: string
+                personalSourceId?: string
+            }[]
+        ) {
+            if (specialBuff?.category !== "convergence") {
+                continue
+            }
+            const personal = optionalString(specialBuff?.personalSourceId)
+            if (personal) {
+                replacedMemberIds.add(personal)
+                replacedMemberIds.add(
+                    personal.startsWith("tm_")
+                        ? personal.slice(3)
+                        : `tm_${personal}`,
+                )
+            }
+        }
+        // 状态：成员/阶段勾选打底 → 特殊角色快照的专属 Buff 开关与层数 → custom 条目覆盖
+        const baseActive: Record<string, boolean> = Object.fromEntries(
+            Object.entries(source.phaseActive).filter(([key]) =>
+                !replacedMemberIds.has(key)
+            ),
+        )
+        for (
+            const specialBuff of (specialCharacter?.buffs ?? []) as {
+                id?: string
+            }[]
+        ) {
+            const id = optionalString(specialBuff?.id)
+            if (id && baseActive[id] === undefined) {
+                baseActive[id] = false
+            }
+        }
+        for (
+            const [id, value] of Object.entries(
+                specialCharacter?.globalBuffActive ?? {},
+            )
+        ) {
+            if (typeof value === "boolean") {
+                putActive(baseActive, id, value)
+            }
+        }
+        const itemStacks: Record<string, number> = Object.fromEntries(
+            Object.entries(source.defaultStacks).filter(([key]) =>
+                !replacedMemberIds.has(key)
+            ),
+        )
+        for (
+            const [id, value] of Object.entries(
+                specialCharacter?.globalBuffStacks ?? {},
+            )
+        ) {
+            putState(itemStacks, id, value)
+        }
+        if (item.buffMode === "custom") {
+            for (const [id, value] of Object.entries(item.buffStacks ?? {})) {
+                putState(itemStacks, id, value)
+            }
+            for (const [id, value] of Object.entries(item.buffActive ?? {})) {
+                if (typeof value === "boolean") {
+                    putActive(baseActive, id, value)
+                }
+            }
+        }
+        for (const id of source.convergenceIds) {
+            if (replacedMemberIds.has(id)) {
+                continue
+            }
+            putActive(baseActive, id, true)
+        }
+        const state: SkillState | undefined =
+            Object.keys(baseActive).length || Object.keys(itemStacks).length
+                ? { active: baseActive, stacks: itemStacks }
+                : undefined
+        const specialKey = [
+            optionalString(item.id) ?? "",
+            optionalString(item.kind) ?? "",
+            optionalString(item.name) ?? "",
+            normalized.kind === "nonDirect"
+                ? `${normalized.category}:${normalized.name}`
+                : `${normalized.skillType}:${normalized.name}`,
+            toInt(item.effectLayers, 0),
+            toInt(item.effectCount, 1),
+            optionalString(item.characterId) ?? "",
+        ].join("|")
+
+        if (normalized.kind === "nonDirect") {
+            const isEffect = normalized.category === "效应"
+            const entry: CoconutNonDirectEntry = {
+                name: normalized.name,
+                category: normalized.category,
+                // 处决/响应在椰果侧 layers 恒为 0（NON_DIRECT_CONFIGS max: 0）
+                layers: isEffect ? toInt(item.effectLayers, 0) : 0,
+            }
+            if (isEffect) {
+                entry.hits = toInt(item.effectCount, 1)
+                entry.character =
+                    roster.get(optionalString(item.characterId) ?? "") ??
+                        character
+                if (normalized.baseMult !== undefined) {
+                    entry.baseMult = normalized.baseMult
+                }
+                if (normalized.element) {
+                    entry.element = normalized.element
+                }
+                // 爱弥斯 6 链（聚爆模态）：全队聚爆效应固定双暴 80% / 275%
+                if (hasAmisC6Burst && inferEffectType(item) === "聚爆") {
+                    entry.critRate = 80
+                    entry.critDmg = 275
+                }
+            } else {
+                const responder =
+                    roster.get(optionalString(item.characterId) ?? "") ??
+                        character
+                entry.responders = responder ? [responder] : []
+            }
             items.push({
                 seconds: px,
                 roundIndex,
                 trackIndex,
-                character,
-                kind: "direct",
-                hit: {
-                    hitName: name,
-                    skillType: optionalString(item.skillType) ?? "",
-                    ratio: toRatio(null, item.baseMult, undefined),
-                    element,
-                    character,
-                    hits: toInt(item.multCount, 1),
-                },
-                names: name ? [name] : [],
-                ownLine: true,
+                character: entry.character ?? character,
+                kind: "nonDirect",
+                nonDirect: entry,
+                ownLine: isEffect,
+                state,
+                specialKey,
             })
             continue
         }
 
-        const isEffect = normalized.category === "效应"
-        const entry: CoconutNonDirectEntry = {
-            name: normalized.name,
-            category: normalized.category,
-            // 处决/响应在椰果侧 layers 恒为 0（NON_DIRECT_CONFIGS max: 0）
-            layers: isEffect ? toInt(item.effectLayers, 0) : 0,
+        const owner = roster.get(optionalString(item.characterId) ?? "") ??
+            character
+        if (normalized.kind === "coefficient") {
+            items.push({
+                seconds: px,
+                roundIndex,
+                trackIndex,
+                character: owner,
+                kind: "direct",
+                hit: {
+                    hitName: normalized.name,
+                    skillType: normalized.skillType,
+                    ratio: normalized.ratio,
+                    element: normalized.element,
+                    character: owner,
+                    hits: toInt(item.effectCount ?? item.multCount, 1),
+                    damageType: "处决",
+                    damageTypes: ["处决"],
+                },
+                names: [normalized.name],
+                ownLine: true,
+                state,
+                specialKey,
+            })
+            continue
         }
-        if (isEffect) {
-            entry.hits = toInt(item.effectCount, 1)
-            // 效应伤害由某个角色施加，Buff 作用域要按该角色算；显示层仍走「无角色」
-            entry.character =
-                roster.get(optionalString(item.characterId) ?? "") ??
-                    character
-            if (normalized.baseMult !== undefined) {
-                entry.baseMult = normalized.baseMult
-            }
-            if (normalized.element) entry.element = normalized.element
-            // 爱弥斯 6 链（聚爆模态）：全队聚爆效应固定双暴 80% / 275%
-            if (hasAmisC6Burst && item.effectType === "聚爆") {
-                entry.critRate = 80
-                entry.critDmg = 275
-            }
-        } else {
-            const responder =
-                roster.get(optionalString(item.characterId) ?? "") ?? character
-            entry.responders = responder ? [responder] : []
-        }
-        // 特殊技能自己的逐项开关/层数（`custom`）不能丢：效应伤害吃哪条加深、
-        // 暴击覆盖，全看 item.buffActive / buffStacks。
-        const itemStacks: Record<string, number> = { ...source.defaultStacks }
-        if (item.buffMode === "custom") {
-            for (const [id, value] of Object.entries(item.buffStacks ?? {})) {
-                const n = Number(value)
-                if (!Number.isFinite(n)) continue
-                itemStacks[id] = n
-                if (id.startsWith("tm_")) itemStacks[id.slice(3)] = n
-                else itemStacks["tm_" + id] = n
-            }
-        }
-        let state = skillStateOf(
-            {
-                buffMode: item.buffMode,
-                buffActive: item.buffActive,
-            } as WuwaCalcAxisSkill,
-            itemStacks,
-            source.phaseActive,
-        )
-        if (source.convergenceIds.length) {
-            state ??= { active: {}, stacks: { ...itemStacks } }
-            for (const id of source.convergenceIds) state.active[id] = true
-        }
+        // 未知特殊条目：按直伤落，别丢伤害
         items.push({
             seconds: px,
             roundIndex,
             trackIndex,
-            character: entry.character ?? character,
-            kind: "nonDirect",
-            nonDirect: entry,
-            ownLine: isEffect,
+            character: owner,
+            kind: "direct",
+            hit: {
+                hitName: normalized.name,
+                skillType: normalized.skillType,
+                ratio: normalized.ratio,
+                element: normalized.element || element,
+                character: owner,
+                hits: toInt(item.multCount, 1),
+            },
+            names: normalized.name ? [normalized.name] : [],
+            ownLine: true,
             state,
-            specialKey: [
-                optionalString(item.id) ?? "",
-                entry.category,
-                entry.name,
-                entry.layers,
-                entry.hits ?? 1,
-                entry.baseMult ?? "",
-                optionalString(item.characterId) ?? "",
-            ].join("|"),
+            specialKey,
         })
     }
 
@@ -848,6 +1094,8 @@ interface MemberRoundSource {
     skills: WuwaCalcAxisSkill[]
     catalog: WuwaCalcRotationEntry[]
     specialSkills: WuwaCalcSpecialSkillItem[]
+    /** 该轮特殊技能面板的角色快照（含特殊伤害专属 Buff） */
+    specialCharacters: WuwaCalcSpecialCharacter[]
     /** 该轮的默认层数（角色级 / 轮次级 `globalBuffStacks`） */
     defaultStacks: Record<string, number>
     /** 该轮各阶段上的层数（`phases[].buffStacks`） */
@@ -1002,7 +1250,7 @@ const resolveRounds = (
             Object.keys(entry?.stackLayers ?? {}).length > 0
         )
 
-    if (roundCount > 1) {
+    if (roundCount > 0) {
         let cursor = 0
         return Array.from({ length: roundCount }, (_, roundIndex) => {
             const duration = toInt(
@@ -1060,6 +1308,8 @@ const resolveRounds = (
                         // 多轮：每轮有自己的特殊技能快照，W 的 specialTotal 是逐轮求和
                         specialSkills: round?.specialSkills?.items ??
                             payload?.specialSkills?.items ?? [],
+                        specialCharacters: round?.specialSkills?.characters ??
+                            payload?.specialSkills?.characters ?? [],
                         defaultStacks,
                         phaseStacks,
                         phaseActive: {
@@ -1095,6 +1345,19 @@ const resolveRounds = (
                 payload?.team?.sharedBuffs?.globalBuffStacks,
             )
             const phaseStacks = phaseStacksOf(member.phases)
+            const defaultActive: Record<string, boolean> = {}
+            for (const buff of (member.buffs ?? []) as { id?: string }[]) {
+                const id = optionalString(buff?.id)
+                if (!id) continue
+                defaultActive[id] = !!member.globalBuffActive?.[id]
+            }
+            for (
+                const [id, value] of Object.entries(
+                    member.globalBuffActive ?? {},
+                )
+            ) {
+                if (typeof value === "boolean") defaultActive[id] = value
+            }
             const convergence = convergenceInfoOf(
                 member,
                 defaultStacks,
@@ -1106,9 +1369,13 @@ const resolveRounds = (
                 skills,
                 catalog,
                 specialSkills: payload?.specialSkills?.items ?? [],
+                specialCharacters: payload?.specialSkills?.characters ?? [],
                 defaultStacks,
                 phaseStacks,
-                phaseActive: phaseActiveOf(member.phases),
+                phaseActive: {
+                    ...defaultActive,
+                    ...phaseActiveOf(member.phases),
+                },
                 convergenceIds: convergence.ids,
                 convergenceStacks: convergence.stacks,
                 catalogStacks,
@@ -1141,7 +1408,7 @@ export const convertTimelinePhase = (
         endIndex: number
         endSeconds: number
     }[] = []
-    let items: AxisItem[] = []
+    const items: AxisItem[] = []
     let elapsedSeconds = 0
 
     for (const [roundIndex, round] of rounds.entries()) {
@@ -1194,84 +1461,83 @@ export const convertTimelinePhase = (
     }
 
     const refLines: CoconutRefLine[] = []
+    const opBlocks: CoconutOpBlock[] = []
     const damageBlocks: CoconutDamageBlock[] = []
     const entries: CoconutDamageEntry[] = []
     const entryState = new Map<string, SkillState>()
 
     /**
-     * 该条目是否与**上一条**共用参考线。
+     * 该条目是否与**上一条**共用操作块。
      *
-     * - 同一技能的倍率条目与「（额外）」条目（`groupKey` 相同）：同一瞬间的同一招，共用一条线；
-     * - 处决 / 响应（`ownLine === false`）：跟前一条非直伤同组，共用一条线。
+     * - 同一技能的倍率条目与「（额外）」/ 多 Hit 条目（`groupKey` 相同）；
+     * - 处决 / 响应（`ownLine === false`）：跟前一条非直伤同组。
      */
-    const sharesLineWith = (
+    const sharesGroupWith = (
         item: AxisItem,
         prev: AxisItem | undefined,
     ): boolean => {
-        if (item.groupKey !== undefined) return prev?.groupKey === item.groupKey
-        return item.ownLine === false && prev?.kind === "nonDirect" &&
+        if (!prev || prev.trackIndex !== item.trackIndex) return false
+        if (item.groupKey !== undefined) return prev.groupKey === item.groupKey
+        return item.ownLine === false && prev.kind === "nonDirect" &&
             prev.nonDirect?.category !== "效应"
     }
     const shared = items.map((item, index) =>
-        sharesLineWith(item, items[index - 1])
+        sharesGroupWith(item, items[index - 1])
     )
 
-    // 参考线等距：条数多时等比收窄，保证整轴落在工具箱 MAX_POS 内
-    // （真正落线的条目各一条 + 每轮一条轮次边界 + 末尾「结束」）
-    const lineCount = shared.filter((isShared) => !isShared).length +
-        roundBounds.length
-    const step = Math.max(
-        1,
-        Math.min(REF_LINE_STEP, Math.floor(MAX_POS / (lineCount + 2))),
-    )
-
-    const pushRefLine = (id: string, time: string, seconds?: number) => {
+    // 参考线只负责时长：每轮边界（最后一轮之前）+ 末尾「结束」。
+    const lastRound = roundBounds[roundBounds.length - 1]
+    let totalSeconds = lastRound?.endSeconds ??
+        items[items.length - 1]?.seconds ?? 0
+    if (!(totalSeconds > 0)) {
+        totalSeconds = Math.max(
+            ...items.map((item) => item.seconds),
+            0,
+        )
+    }
+    for (let index = 0; index < roundBounds.length; index++) {
+        const bound = roundBounds[index]
+        if (index === roundBounds.length - 1) break
         refLines.push({
-            id,
-            time,
-            pos: refLines.length * step,
-            ...(seconds !== undefined ? { seconds } : {}),
+            id: `round${index + 1}`,
+            time: `+${Math.round(bound.duration)}s`,
+            pos: timelinePosOf(bound.endSeconds),
+            seconds: bound.endSeconds,
         })
     }
+    refLines.push({
+        id: END_REF_LINE_ID,
+        time: END_REF_LINE_LABEL,
+        pos: timelinePosOf(totalSeconds),
+        ...(totalSeconds > 0 ? { seconds: totalSeconds } : {}),
+    })
 
-    /** 该轮最后一条（含）之前是否已经收过尾 */
-    let nextRoundBoundary = 0
-
-    /** 补上「到第 index 条为止」已经走完的轮次边界线 */
-    const flushRoundBoundaries = (processed: number) => {
-        while (
-            nextRoundBoundary < roundBounds.length &&
-            processed >= roundBounds[nextRoundBoundary].endIndex
-        ) {
-            const round = roundBounds[nextRoundBoundary++]
-            pushRefLine(
-                `round${nextRoundBoundary}`,
-                `+${Math.round(round.duration)}s`,
-                round.endSeconds,
-            )
-        }
-    }
-
+    let currentOp: CoconutOpBlock | null = null
     for (const [index, item] of items.entries()) {
-        const shareLine = shared[index]
-
-        const refLineId = shareLine
-            ? refLines[refLines.length - 1].id
-            : `r${refLines.length}`
-
-        // `time` 只在轮次边界与收尾上写，普通伤害节点留空；
-        // 普通节点不写 seconds —— 时间段按轮次参考线切分（与工具箱记点口径一致）。
-        if (!shareLine) pushRefLine(refLineId, "")
+        if (!shared[index] || !currentOp) {
+            const desc = item.hit?.hitName ?? item.nonDirect?.name ?? ""
+            currentOp = {
+                id: `op${opBlocks.length}`,
+                // 操作块落在角色轨；无键位（key 为空），desc 写倍率名
+                trackIndex: item.trackIndex,
+                pos: timelinePosOf(item.seconds),
+                key: "",
+                desc,
+                intro: false,
+                switchback: false,
+            }
+            opBlocks.push(currentOp)
+        }
+        const opId = currentOp.id
 
         const blockId = `d${index}`
         const block: CoconutDamageBlock = {
             id: blockId,
-            // 一律挂「伤害绑定」轨，否则排轴页不渲染（角色归属看 skillHits[].character）
+            // 伤害块一律挂「伤害绑定」末轨（角色归属看 skillHits / nonDirectEntries）
             trackIndex: DAMAGE_TRACK_INDEX,
             roundIndex: item.roundIndex,
-            // 一律绑参考线，不绑操作块
-            sourceType: "ref",
-            sourceId: refLineId,
+            sourceType: "op",
+            sourceId: opId,
             skillHits: [],
             nonDirectEntries: [],
         }
@@ -1288,6 +1554,7 @@ export const convertTimelinePhase = (
                 }#${baseType}`
             const pushDirect = (baseType: string, unit: "%" | "fixed") => {
                 const id = entryId(baseType)
+                const isCoefficient = baseType === "偏谐系数"
                 entries.push({
                     id,
                     character: item.hit!.character,
@@ -1295,11 +1562,12 @@ export const convertTimelinePhase = (
                     hitName: item.hit!.hitName,
                     displayName: item.hit!.hitName,
                     isEffect: false,
-                    isTuneBreak: false,
+                    isTuneBreak: isCoefficient ||
+                        item.hit!.damageType === "处决",
                     isTuneResponse: false,
                     damageBaseType: baseType,
                     damageElement: item.hit!.element,
-                    sourceTimelineBlockId: refLineId,
+                    sourceTimelineBlockId: opId,
                     roundIndex: item.roundIndex,
                     hits: item.hit!.hits ?? 1,
                     ratioUnit: unit,
@@ -1339,8 +1607,13 @@ export const convertTimelinePhase = (
                 isEffect: category === "效应",
                 isTuneBreak: category === "处决",
                 isTuneResponse: category === "响应",
-                damageElement: "",
-                sourceTimelineBlockId: refLineId,
+                // 处决固定物理属性（近似系数基类与元素减抗无关）；效应取自身属性
+                damageElement: category === "效应"
+                    ? item.nonDirect.element ?? ""
+                    : category === "处决"
+                    ? "物理"
+                    : "",
+                sourceTimelineBlockId: opId,
                 hits: item.nonDirect.hits ?? item.nonDirect.layers ?? 1,
                 ...(category === "效应"
                     ? {
@@ -1385,28 +1658,16 @@ export const convertTimelinePhase = (
         }
 
         damageBlocks.push(block)
-        flushRoundBoundaries(index + 1)
     }
-
-    // 剩余轮次的边界线（最后一轮的收尾紧接在结束线之前）
-    flushRoundBoundaries(items.length)
-
-    // 末尾补一条「结束」参考线（与工具箱默认的 right 线同款），把轴收口
-    pushRefLine(
-        END_REF_LINE_ID,
-        END_REF_LINE_LABEL,
-        roundBounds[roundBounds.length - 1]?.endSeconds ??
-            items[items.length - 1]?.seconds,
-    )
 
     return {
         phase: {
             locked: true,
-            data: { refLines, opBlocks: [], damageBlocks },
+            data: { refLines, opBlocks, damageBlocks },
         },
         entries,
         entryState,
-        // 只有轮次边界与收尾参与时间段切分；普通伤害节点不产生计时点。
+        // 只有轮次边界与收尾参与时间段切分。
         timings: refLines
             .filter((line) => (line.seconds ?? 0) > 0)
             .map((line) => ({

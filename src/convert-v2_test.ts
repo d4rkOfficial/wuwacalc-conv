@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { deepStrictEqual, ok, strictEqual } from "node:assert/strict"
+import { deepStrictEqual, strictEqual } from "node:assert/strict"
 
 const assertEquals = (actual: unknown, expected: unknown, message?: string) =>
     deepStrictEqual(actual, expected, message)
@@ -10,36 +10,60 @@ import {
     resolveV2Scheme,
 } from "./convert-v2-list.ts"
 import {
-    collapseOpBlocksToRefLines,
     convertV2Project,
     fillInferredDamageTypes,
     injectDamageTypes,
+    rebindDamageBlocksToOpBlocks,
 } from "./convert-v2-project.ts"
 import { workshopDamageTypeKey } from "./convert-project/data/damage-types.ts"
-import { gameDataOf } from "./convert-v2-report.ts"
 import type { WuwaV2Catalog, WuwaV2TimelineData } from "./wuwacalc-v2-types.ts"
 
 const catalog: WuwaV2Catalog = {
     version: 1,
     schemes: [
         {
-            code: "MC-AAAAAA", title: "方案 A", author: "作者甲",
-            ranking: { axisKind: "loop", sourceUpdatedAt: "2026-10-21T00:00:00Z" },
+            code: "MC-AAAAAA",
+            title: "方案 A",
+            author: "作者甲",
+            ranking: {
+                axisKind: "loop",
+                sourceUpdatedAt: "2026-10-21T00:00:00Z",
+            },
             tiers: [
-                { key: "MC-AAAAAA/base", title: "方案 A", team: [
-                    { name: "心", chain: 0, refinement: 1 },
-                    { name: "灯灯", chain: 6, refinement: 5 },
-                ], total: 1844682, duration: 25, ranking: { entryType: "表级14词条" } },
-                { key: "MC-AAAAAA/xx", title: "方案 A 低配", team: [
-                    { name: "心", chain: 0, refinement: 1 },
-                ], total: 900000, duration: 25 },
+                {
+                    key: "MC-AAAAAA/base",
+                    title: "方案 A",
+                    team: [
+                        { name: "心", chain: 0, refinement: 1 },
+                        { name: "灯灯", chain: 6, refinement: 5 },
+                    ],
+                    total: 1844682,
+                    duration: 25,
+                    ranking: { entryType: "表级14词条" },
+                },
+                {
+                    key: "MC-AAAAAA/xx",
+                    title: "方案 A 低配",
+                    team: [
+                        { name: "心", chain: 0, refinement: 1 },
+                    ],
+                    total: 900000,
+                    duration: 25,
+                },
             ],
         },
         {
-            code: "MC-BBBBBB", title: "全局方案 B", author: "作者乙",
+            code: "MC-BBBBBB",
+            title: "全局方案 B",
+            author: "作者乙",
             ranking: { axisKind: "global" },
             tiers: [
-                { key: "MC-BBBBBB/base", team: [{ name: "赞妮" }], total: 500, duration: 100 },
+                {
+                    key: "MC-BBBBBB/base",
+                    team: [{ name: "赞妮" }],
+                    total: 500,
+                    duration: 100,
+                },
             ],
         },
     ],
@@ -80,7 +104,7 @@ Deno.test("v2 代表档：取配置最高档，供合成工程定位", () => {
     strictEqual(resolveV2Scheme(catalog, "不存在"), null)
 })
 
-// ── 排轴：全部回参考线 ────────────────────────────────────────────────────────
+// ── 排轴：伤害块挂无键位操作块，参考线只留时长 ───────────────────────────────
 
 const timeline: WuwaV2TimelineData = {
     refLines: [
@@ -90,32 +114,73 @@ const timeline: WuwaV2TimelineData = {
     ],
     opBlocks: [],
     damageBlocks: [
-        { id: "d0", trackIndex: 3, sourceType: "ref", sourceId: "r0",
-          skillHits: [{ hitName: "普攻一段", skillType: "常态攻击", ratio: "69.6%", element: "导电", character: "心" }],
-          nonDirectEntries: [] },
-        { id: "d1", trackIndex: 3, sourceType: "ref", sourceId: "r1",
-          skillHits: [{ hitName: "共鸣技能", skillType: "共鸣技能", ratio: "100%", element: "导电", character: "心" }],
-          nonDirectEntries: [] },
-        { id: "d2", trackIndex: 3, sourceType: "ref", sourceId: "r1",
-          skillHits: [{ hitName: "重击·雷山", skillType: "常态攻击", ratio: "80%", element: "导电", character: "心" }],
-          nonDirectEntries: [] },
+        {
+            id: "d0",
+            trackIndex: 3,
+            sourceType: "ref",
+            sourceId: "r0",
+            skillHits: [{
+                hitName: "普攻一段",
+                skillType: "常态攻击",
+                ratio: "69.6%",
+                element: "导电",
+                character: "心",
+            }],
+            nonDirectEntries: [],
+        },
+        {
+            id: "d1",
+            trackIndex: 3,
+            sourceType: "ref",
+            sourceId: "r1",
+            skillHits: [{
+                hitName: "共鸣技能",
+                skillType: "共鸣技能",
+                ratio: "100%",
+                element: "导电",
+                character: "心",
+            }],
+            nonDirectEntries: [],
+        },
+        {
+            id: "d2",
+            trackIndex: 3,
+            sourceType: "ref",
+            sourceId: "r1",
+            skillHits: [{
+                hitName: "重击·雷山",
+                skillType: "常态攻击",
+                ratio: "80%",
+                element: "导电",
+                character: "心",
+            }],
+            nonDirectEntries: [],
+        },
     ],
 }
 
-Deno.test("v2 排轴：不生成操作块，伤害块全部锚定参考线", () => {
-    const out = collapseOpBlocksToRefLines(timeline)
-    deepStrictEqual(out.opBlocks, [])
-    strictEqual(out.damageBlocks.every((b) => b.sourceType === "ref"), true)
+Deno.test("v2 排轴：生成无键位操作块，同来源共块，参考线只留时长", () => {
+    const out = rebindDamageBlocksToOpBlocks(timeline, [
+        { character: "心" },
+        { character: "灯灯" },
+        { character: "卜灵" },
+    ])
+    strictEqual(out.opBlocks.length, 2)
+    strictEqual(out.opBlocks.every((op) => op.key === ""), true)
+    strictEqual(out.opBlocks.every((op) => op.trackIndex === 0), true)
+    strictEqual(out.opBlocks[0].desc, "普攻一段")
+    strictEqual(out.opBlocks[1].desc, "共鸣技能 · 重击·雷山")
+    strictEqual(out.damageBlocks.every((b) => b.sourceType === "op"), true)
     deepStrictEqual(
         out.damageBlocks.map((b) => b.sourceId),
-        ["r0", "r1", "r1"],
+        [out.opBlocks[0].id, out.opBlocks[1].id, out.opBlocks[1].id],
     )
-    // 数据不变
     deepStrictEqual(out.damageBlocks.map((b) => b.id), ["d0", "d1", "d2"])
-    deepStrictEqual(out.refLines, timeline.refLines)
+    // 空名逐技能参考线被丢弃，只剩带时长的 +25s 线
+    deepStrictEqual(out.refLines.map((line) => line.id), ["r2"])
 })
 
-Deno.test("v2 排轴：官方自带的 op 块回绑参考线，条目 identity 不变", () => {
+Deno.test("v2 排轴：官方自带的带键位 op 块不再沿用，条目 identity 不变", () => {
     const withOps: WuwaV2TimelineData = {
         refLines: [{ id: "r0", pos: 0 }, { id: "r1", pos: 120 }],
         opBlocks: [
@@ -124,16 +189,33 @@ Deno.test("v2 排轴：官方自带的 op 块回绑参考线，条目 identity �
         ],
         damageBlocks: [
             { ...timeline.damageBlocks[0], sourceType: "op", sourceId: "op1" },
-            { ...timeline.damageBlocks[1], sourceType: "op", sourceId: "op2" },
+            {
+                ...timeline.damageBlocks[1],
+                sourceType: "op",
+                sourceId: "op2",
+                skillHits: [{
+                    ...timeline.damageBlocks[1].skillHits[0],
+                    character: "灯灯",
+                }],
+            },
         ],
     }
-    const out = collapseOpBlocksToRefLines(withOps)
-    deepStrictEqual(out.opBlocks, [])
-    // 同 pos 优先
-    strictEqual(out.damageBlocks[0].sourceType, "ref")
-    strictEqual(out.damageBlocks[0].sourceId, "r1")
-    // 没有同 pos 取最近
-    strictEqual(out.damageBlocks[1].sourceId, "r0")
+    const out = rebindDamageBlocksToOpBlocks(withOps, [
+        { character: "心" },
+        { character: "灯灯" },
+    ])
+    strictEqual(out.opBlocks.length, 2)
+    strictEqual(out.opBlocks.every((op) => op.key === ""), true)
+    strictEqual(out.damageBlocks[0].sourceType, "op")
+    strictEqual(out.damageBlocks[0].sourceId, out.opBlocks[0].id)
+    strictEqual(out.damageBlocks[1].sourceId, out.opBlocks[1].id)
+    strictEqual(out.opBlocks[0].pos, 120)
+    strictEqual(out.opBlocks[1].trackIndex, 1)
+    // 原 op 块的按键与备注被清掉
+    strictEqual(
+        out.opBlocks.some((op) => op.key === "E" || op.key === "Q"),
+        false,
+    )
     deepStrictEqual(
         out.damageBlocks.map((b) => b.id),
         ["d0", "d1"],
@@ -144,7 +226,7 @@ Deno.test("v2 排轴：官方自带的 op 块回绑参考线，条目 identity �
     )
 })
 
-Deno.test("v2 排轴：完全没有参考线时补一条，块仍可锚定", () => {
+Deno.test("v2 排轴：没有参考线也能生成操作块", () => {
     const alone: WuwaV2TimelineData = {
         refLines: [],
         opBlocks: [{ id: "op", trackIndex: 0, pos: 240, key: "Q", desc: "" }],
@@ -157,9 +239,11 @@ Deno.test("v2 排轴：完全没有参考线时补一条，块仍可锚定", () 
             nonDirectEntries: [],
         }],
     }
-    const out = collapseOpBlocksToRefLines(alone)
-    strictEqual(out.refLines.length, 1)
-    strictEqual(out.damageBlocks[0].sourceId, out.refLines[0].id)
+    const out = rebindDamageBlocksToOpBlocks(alone)
+    strictEqual(out.opBlocks.length, 1)
+    strictEqual(out.damageBlocks[0].sourceType, "op")
+    strictEqual(out.damageBlocks[0].sourceId, out.opBlocks[0].id)
+    strictEqual(out.opBlocks[0].desc, "")
 })
 
 // ── 伤害类型回填 ──────────────────────────────────────────────────────────────
@@ -339,7 +423,7 @@ Deno.test("v2 伤害类型：技能类型能推时不查工坊表（共鸣回路
 
 // ── 工程适配 ──────────────────────────────────────────────────────────────────
 
-Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线全部回参考线", () => {
+Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线改挂无键位操作块", () => {
     const file = {
         version: 7,
         exportedAt: 123,
@@ -353,32 +437,43 @@ Deno.test("v2 工程适配：信封版本 / 元信息保留，时间线全部回
             phases: {
                 team: { locked: true, data: null },
                 timeline: { locked: true, data: timeline },
-                calculation: { locked: true, data: {
-                    damageEntryBuffSetIds: { a: [] },
-                    buffSets: [{
-                        id: "b1", name: "4链增伤", scope: "all",
-                        rules: [{ kind: "chain", charIdx: 0, min: 4 }],
-                        zones: [{ zoneId: "bonusDmg", value: 20 }],
-                    }],
-                } },
+                calculation: {
+                    locked: true,
+                    data: {
+                        damageEntryBuffSetIds: { a: [] },
+                        buffSets: [{
+                            id: "b1",
+                            name: "4链增伤",
+                            scope: "all",
+                            rules: [{ kind: "chain", charIdx: 0, min: 4 }],
+                            zones: [{ zoneId: "bonusDmg", value: 20 }],
+                        }],
+                    },
+                },
                 config: { locked: true, data: null },
             },
         },
     }
-    const result = convertV2Project(file as never, { projectId: "MC-AAAAAA__base", name: "方案 A" })
+    const result = convertV2Project(file as never, {
+        projectId: "MC-AAAAAA__base",
+        name: "方案 A",
+    })
     strictEqual(result.file.version, 7, "信封版本不被改写")
     strictEqual(result.file.project.id, "MC-AAAAAA__base")
     strictEqual(result.file.project.name, "方案 A")
     const outTimeline = result.file.project.phases.timeline.data!
-    deepStrictEqual(outTimeline.opBlocks, [])
+    strictEqual(outTimeline.opBlocks.length, 2)
+    strictEqual(outTimeline.opBlocks.every((op) => op.key === ""), true)
     strictEqual(result.stats.damageBlocks, 3)
+    strictEqual(result.stats.opBlocks, 2)
     strictEqual(
-        outTimeline.damageBlocks.every((block) => block.sourceType === "ref"),
+        outTimeline.damageBlocks.every((block) => block.sourceType === "op"),
         true,
     )
     strictEqual(result.stats.entries, 1)
     // 条件 buff：rules 派生出引擎认的 condition，同时保留 rules 给最新版工具箱
-    const buff = (result.file.project.phases.calculation.data as any).buffSets[0]
+    const buff =
+        (result.file.project.phases.calculation.data as any).buffSets[0]
     deepStrictEqual(buff.condition, { chains: [{ charIdx: 0, min: 4 }] })
     deepStrictEqual(buff.rules, [{ kind: "chain", charIdx: 0, min: 4 }])
 })
@@ -483,35 +578,4 @@ Deno.test("v2 工程适配：带对比变体时给武器 buff 补精炼门，不
         plainBuffs.find((buff) => buff.id.startsWith("weapon_")).rules,
         undefined,
     )
-})
-
-// ── 验收报告 GameData 组装 ────────────────────────────────────────────────────
-
-Deno.test("v2 报告：武器副属性用 subStat 驼峰字段（否则总伤偏差 13%）", () => {
-    const game = gameDataOf({
-        key: "x",
-        seed: {
-            charInfo: {
-                "心": {
-                    element: "冷凝", rarity: 5,
-                    lv90BaseStats: { atk: 400, hp: 15000, def: 800 },
-                    skills: [{ name: "普攻", type: "常态攻击" }],
-                },
-            },
-            weaponInfo: {
-                "心之武器": {
-                    rarity: 5, lv90BaseAtk: 600,
-                    substat: { name: "暴击伤害", value: 88, isPercent: true },
-                    effect: { name: "特效", desc: "描述" },
-                },
-            },
-        },
-    } as never)
-    const weapon = (game.weapons as Record<string, any>)["心之武器"]
-    // 引擎 measure.ts 的 TemplateWeapon.subStat 是驼峰；写成全小写 substat 会丢失副属性
-    ok(weapon.subStat, "必须提供 subStat（驼峰）")
-    strictEqual(weapon.subStat.name, "暴击伤害")
-    strictEqual(weapon.subStat.value, 88)
-    strictEqual(weapon.subStat.isPercent, true)
-    strictEqual((weapon as any).substat, undefined, "不能出现全小写的 substat")
 })

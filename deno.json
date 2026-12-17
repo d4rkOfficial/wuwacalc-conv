@@ -5,13 +5,11 @@
         "start": "deno --allow-env --allow-run npm:wrangler dev",
         "cf-typegen": "deno --allow-env --allow-run npm:wrangler types",
         "test": "deno test -A",
-        "check": "deno check src/",
-        "test:parity": "deno test -A src/convert-project/parity_test.ts"
+        "check": "deno check src/"
     },
     "exclude": ["tmp", ".wrangler"],
     "imports": {
-        "wrangler": "npm:wrangler@^4.149.0",
-        "$lib/": "./engines/coconut/lib/"
+        "wrangler": "npm:wrangler@^4.149.0"
     },
     "compilerOptions": {
         "lib": ["esnext"],

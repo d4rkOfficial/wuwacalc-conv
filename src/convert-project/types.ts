@@ -252,8 +252,25 @@ export interface WuwaCalcSpecialSkillItem {
 export interface WuwaCalcSpecialSkills {
     items?: WuwaCalcSpecialSkillItem[] | null
     /** 站位花名册：`{ id: 'id_1210', name: '露西' }` */
-    characters?: { id?: string; name?: string }[] | null
+    characters?: WuwaCalcSpecialCharacter[] | null
     activeCharacterIndex?: number
+}
+
+/**
+ * 特殊技能（处决 / 响应 / 效应）使用的一份角色快照。
+ *
+ * 鸣算屋在特殊技能面板里单独维护了一套 Buff 库：除了成员列表里的 Buff 副本，
+ * 还会带只属于特殊伤害的条目（集谐模态、武器无视防御 / 减抗、6 链指定技能易伤等）。
+ * 这些 Buff 的 id 与成员列表不同（如 `personalSourceId` 指向原 Buff），
+ * 特殊技能条目的 `buffActive` / `buffStacks` 引用的正是这一份快照的 id。
+ */
+export interface WuwaCalcSpecialCharacter {
+    id?: string
+    name?: string
+    buffs?: unknown[] | null
+    globalBuffActive?: Record<string, boolean> | null
+    globalBuffStacks?: Record<string, number> | null
+    harmonyBreakAmp?: number
 }
 
 /** 角色面板（只取转换用得到的部分） */
@@ -371,6 +388,22 @@ export interface CoconutRefLine {
     seconds?: number
 }
 
+/**
+ * 无键位操作块：承载伤害条目的时间位置与倍率名（`desc`）。
+ *
+ * `key` 留空字符串，工具箱按无键位渲染（不显示按键图标 / 文本），只显示 `desc`。
+ * 伤害块通过 `sourceType: 'op'` + `sourceId` 绑定到它；参考线只用于确定时长。
+ */
+export interface CoconutOpBlock {
+    id: string
+    trackIndex: number
+    pos: number
+    key: string
+    desc: string
+    intro: boolean
+    switchback: boolean
+}
+
 /** 一次直伤命中 */
 export interface CoconutSkillHit {
     hitName: string
@@ -428,10 +461,10 @@ export interface CoconutDamageBlock {
     nonDirectEntries: CoconutNonDirectEntry[]
 }
 
-/** 对应工具箱 `TimelineData`；本转换不生成 `opBlocks` */
+/** 对应工具箱 `TimelineData`；伤害条目全部绑定无键位操作块 */
 export interface CoconutTimelineData {
     refLines: CoconutRefLine[]
-    opBlocks: unknown[]
+    opBlocks: CoconutOpBlock[]
     damageBlocks: CoconutDamageBlock[]
 }
 

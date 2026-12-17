@@ -15,9 +15,10 @@ import {
     globalBuffActiveOf,
     isTeamBuffExcludedFor,
     skillNamesKey,
+    specialCharacterSnapshots,
     TEAM_COPY_PREFIX,
 } from "./extra-ratio.ts"
-import { getEffectMultiplier } from "../../engines/coconut/lib/consts/effect-data.ts"
+import { getEffectMultiplier } from "./data/effects.ts"
 import { collectPanelBuffs } from "./panel.ts"
 import { cumulativeAt, type UpstreamEffect } from "./stacks.ts"
 import type { SkillState } from "./timeline.ts"
@@ -80,6 +81,10 @@ interface UpstreamBuff {
     weaponId?: string
     /** 角色模板键，里面常带共鸣链档位（`qingxiao_c4_team_atk`） */
     templateKey?: string
+    /** 特殊技能快照里的 Buff 指向的原 Buff id（如 `weapon_fx_...` / `pk_...`） */
+    personalSourceId?: string
+    /** 特殊技能快照里的角色模板来源 */
+    sourceCharacterId?: string
 }
 
 // ── 归属门（参考武器 / 参考本体 / 参考某人的共鸣链）────────────────────────────
@@ -92,10 +97,16 @@ const sourceKindOf = (
     buff: UpstreamBuff,
     id: string,
 ): "character" | "weapon" | null => {
+    const sourceId = optionalString(buff.personalSourceId) ?? id
     if (optionalString(buff.weaponId)) return "weapon"
-    if (/^(?:tm_)?weapon_/.test(id)) return "weapon"
+    if (
+        /^(?:tm_)?weapon_/.test(sourceId) ||
+        /\[武器\]/.test(optionalString(buff.name) ?? "")
+    ) {
+        return "weapon"
+    }
     if (buff.sourceTag === "characterTemplate") return "character"
-    if (/^(?:tm_)?(?:pk|tb)_/.test(id)) return "character"
+    if (/^(?:tm_)?(?:pk|tb)_/.test(sourceId)) return "character"
     return null
 }
 
@@ -108,7 +119,9 @@ const ownerSlotOf = (
     if (ownerIndex !== null) return ownerIndex
     const declared = toInt(buff.sourceMemberIndex, -1)
     if (declared >= 0 && declared < TEAM_SIZE) return declared
-    const matched = SOURCE_SLOT_PATTERN.exec(id)
+    const matched = SOURCE_SLOT_PATTERN.exec(
+        optionalString(buff.personalSourceId) ?? id,
+    )
     if (matched) {
         const slot = Number(matched[1])
         if (slot >= 0 && slot < TEAM_SIZE) return slot
@@ -124,6 +137,7 @@ const ownerSlotOf = (
 const chainLevelOf = (buff: UpstreamBuff, id: string): number => {
     const sources = [
         optionalString(buff.templateKey) ?? "",
+        optionalString(buff.personalSourceId) ?? "",
         id,
         optionalString(buff.name) ?? "",
     ]
@@ -263,10 +277,53 @@ const stateKeysOf = (id: string): string[] =>
         ? [id, id.slice(TEAM_COPY_PREFIX.length)]
         : [id, TEAM_COPY_PREFIX + id]
 
+/** 功能字段指纹：用来判断特殊技能快照里的 Buff 是否只是已有 Buff 的别名副本 */
+const functionalEffectSignature = (effect: UpstreamEffect) => ({
+    zone: optionalString(effect.zone) ?? "",
+    valueMode: optionalString(effect.valueMode) ?? "",
+    value: Number(effect.value) || 0,
+    perStack: Number(effect.perStack) || 0,
+    segments: effect.segments ?? null,
+    maxStacks: effect.maxStacks ?? null,
+    skillScope: optionalString(effect.skillScope) ?? "",
+    skillNames: effect.skillNames ?? [],
+    librarySkillNames: effect.librarySkillNames ?? [],
+    catalogIds: effect.catalogIds ?? [],
+    damageType: optionalString(effect.damageType) ?? "",
+    effectType: optionalString(effect.effectType) ?? "",
+    element: optionalString(effect.element) ?? "",
+    defenseKind: optionalString(effect.defenseKind) ?? "",
+    minStacks: Number(effect.minStacks) || 0,
+    minResonance: Number(effect.minResonance) || 0,
+    onlyCharacterIds: effect.onlyCharacterIds ?? [],
+    onlyCombatModes: effect.onlyCombatModes ?? [],
+    effectKey: optionalString(effect.effectKey) ?? "",
+})
+
+const functionalBuffSignature = (buff: UpstreamBuff): string =>
+    JSON.stringify({
+        category: optionalString(buff.category) ?? "",
+        mode: optionalString(buff.mode) ?? "",
+        value: Number(buff.value) || 0,
+        perStack: Number(buff.perStack) || 0,
+        maxStacks: Number(buff.maxStacks) || 0,
+        element: optionalString(buff.element) ?? "",
+        damageType: optionalString(buff.damageType) ?? "",
+        defenseKind: optionalString(buff.defenseKind) ?? "",
+        convergenceVuln: Number(buff.convergenceVuln) || 0,
+        excludeSource: !!buff.excludeSource,
+        sourceMemberIndex: buff.sourceMemberIndex ?? null,
+        effects: buff.effects?.map(functionalEffectSignature) ?? null,
+    })
+
 const collectBuffs = (
     payload: WuwaCalcProjectPayload | null | undefined,
     tables: ProjectTables = EMPTY_TABLES,
-): { buff: UpstreamBuff; ownerIndex: number | null }[] => {
+): {
+    items: { buff: UpstreamBuff; ownerIndex: number | null }[]
+    /** 被跳过的「特殊快照别名 Buff id」→ 已有 Buff id */
+    aliases: Map<string, string[]>
+} => {
     const members = payload?.members ?? []
     const result: { buff: UpstreamBuff; ownerIndex: number | null }[] = []
 
@@ -361,7 +418,53 @@ const collectBuffs = (
             }
         }
     })
-    return result
+    // 特殊技能面板的独立 Buff 库：只补成员/共享列表里没有的条目。
+    // 这些条目在特殊技能条目上的 `buffActive` / `buffStacks` 里按自己的 id 引用，
+    // 典型如集谐模态（id 与成员列表里的 convergence Buff 不同）、武器无视防御 / 减抗、
+    // 6 链指定技能易伤等。
+    const knownBuffIds = new Set<string>()
+    for (const { buff } of result) {
+        const id = optionalString(buff?.id)
+        if (id) knownBuffIds.add(id)
+    }
+    const aliases = new Map<string, string[]>()
+    const baseById = new Map<string, UpstreamBuff>()
+    for (const { buff } of result) {
+        const id = optionalString(buff?.id)
+        if (id) baseById.set(id, buff)
+    }
+    for (
+        const { character, ownerIndex } of specialCharacterSnapshots(payload)
+    ) {
+        for (const raw of (character.buffs ?? []) as UpstreamBuff[]) {
+            const id = optionalString(raw?.id)
+            if (!id) continue
+            const baseId = id.startsWith(TEAM_COPY_PREFIX)
+                ? id.slice(TEAM_COPY_PREFIX.length)
+                : id
+            if (
+                knownBuffIds.has(id) || knownBuffIds.has(baseId) ||
+                knownBuffIds.has(`${TEAM_COPY_PREFIX}${id}`)
+            ) continue
+            const personal = optionalString(raw.personalSourceId)
+            const base = personal ? baseById.get(personal) : undefined
+            if (personal && base) {
+                if (
+                    functionalBuffSignature(base) ===
+                        functionalBuffSignature(raw)
+                ) {
+                    const list = aliases.get(personal) ?? []
+                    list.push(id)
+                    aliases.set(personal, list)
+                    continue
+                }
+            }
+            knownBuffIds.add(id)
+            result.push({ buff: raw, ownerIndex })
+            baseById.set(id, raw)
+        }
+    }
+    return { items: result, aliases }
 }
 
 /**
@@ -415,7 +518,6 @@ const discriminatorOf = (names: string[], index: number): string => {
 const toBuffVariants = (
     buff: UpstreamBuff,
     ownerIndex: number | null,
-    resonances: number[],
     /** 该 buff 在轴上用到过的层数（升序，均 > 0） */
     usedLayers: number[],
     /** 该成员是否**不吃**这条全队 buff（「分配覆盖」的勾选） */
@@ -425,8 +527,6 @@ const toBuffVariants = (
 ): BuffVariant[] => {
     const id = optionalString(buff.id)
     if (!id) return []
-
-    const resonance = ownerIndex === null ? 6 : resonances[ownerIndex] ?? 0
 
     // 单乘区 buff 视作只有一条效果
     const rawEffects: UpstreamEffect[] = buff.category === "composite"
@@ -793,7 +893,6 @@ export const convertCalculationPhase = (
     tables: ProjectTables = EMPTY_TABLES,
 ): CalculationResult => {
     const members = payload?.members ?? []
-    const resonances = members.map((m) => toInt(m?.resonanceUnlocked, 0))
 
     // 当前选中态：是否生效。层数不走这里 —— 逐技能的层数由排轴阶段解析好，
     // 落在 `entryState[].stacks` 上（上游 `getCatalogResolvedStacks` 的口径）。
@@ -803,10 +902,22 @@ export const convertCalculationPhase = (
     const convergenceVariants: BuffVariant[] = []
     const damageEntryBuffSetIds: Record<string, string[]> = {}
     const buffIds = new Set<string>()
+    const collected = collectBuffs(payload, tables)
+    const aliasKeysOf = (id: string): string[] => {
+        const out: string[] = []
+        for (const alias of collected.aliases.get(id) ?? []) {
+            out.push(...stateKeysOf(alias))
+        }
+        return out
+    }
+    const lookupKeysOf = (id: string): string[] => [
+        ...stateKeysOf(id),
+        ...aliasKeysOf(id),
+    ]
 
     /** 逐条目的解析层数：上游 `getCatalogResolvedStacks` 的口径，缺省 0 */
     const layerOf = (state: SkillState | undefined, id: string): number => {
-        for (const key of stateKeysOf(id)) {
+        for (const key of lookupKeysOf(id)) {
             const n = state?.stacks[key]
             if (n !== undefined) return toInt(n, 0)
         }
@@ -826,7 +937,7 @@ export const convertCalculationPhase = (
     // 「分配覆盖」：每个角色可以取消勾选某条全队 buff
     const excludedBy = excludedTeamBuffLookup(members)
 
-    for (const { buff, ownerIndex } of collectBuffs(payload, tables)) {
+    for (const { buff, ownerIndex } of collected.items) {
         const id = optionalString(buff.id)
         // 上游把队伍级 buff 复制进了每个角色的 buff 列表（`tm_` 前缀），必须按 id 去重，
         // 否则产物里会出现重复 id，工具箱的 buff 弹窗按 id 做 key 会直接崩（each_key_duplicate）
@@ -836,7 +947,6 @@ export const convertCalculationPhase = (
         const variants = toBuffVariants(
             buff,
             ownerIndex,
-            resonances,
             usedLayers,
             excludedBy,
             members,
@@ -855,7 +965,7 @@ export const convertCalculationPhase = (
                 // 逐技能的选中态优先（`skill.buffActive`），该技能没记录时回落到角色 / 队伍级；
                 // 两级都要两种 id 形态都试
                 const state = entryState.get(entry.id)
-                const keys = stateKeysOf(variant.sourceId)
+                const keys = lookupKeysOf(variant.sourceId)
                 const active = keys.map((key) =>
                     state?.active[key]
                 ).find((v) => v !== undefined) ?? keys.map((key) =>

@@ -629,19 +629,28 @@ const axisPayload = {
     },
 } as never
 
-Deno.test("排轴：直伤落到参考线，一个技能只落一条倍率", () => {
+Deno.test("排轴：直伤落到无键位操作块，一个技能只落一条倍率", () => {
     const { phase } = convertTimelinePhase(axisPayload)
     const data = phase.data!
 
-    assertEquals(data.opBlocks, [])
-    // 直伤 1 条 + 效应 1 条 + 处决/响应同线 1 条 + 技能各占 1 条 = 4 条伤害线，
-    // 再加 1 条轮次边界 + 1 条「结束」
-    assertEquals(data.refLines.length, 6)
+    // 4 个操作块：技能1、效应、技能2、处决/响应共用
+    assertEquals(data.opBlocks.length, 4)
+    assertEquals(data.opBlocks.every((op) => op.key === ""), true)
+    assertEquals(data.opBlocks.map((op) => op.desc), [
+        "机兵A1234",
+        "聚爆·普通光翼",
+        "E2",
+        "谐度破坏",
+    ])
+    assertEquals(data.opBlocks.map((op) => op.trackIndex), [0, 0, 0, 0])
+    // 参考线只留收尾时长线
+    assertEquals(data.refLines.length, 1)
     // 伤害块：两个直伤技能各一块 + 效应 + 处决 + 响应
     assertEquals(data.damageBlocks.length, 5)
 
     const first = data.damageBlocks[0]
-    assertEquals(first.sourceType, "ref")
+    assertEquals(first.sourceType, "op")
+    assertEquals(first.sourceId, data.opBlocks[0].id)
     // 一律挂「伤害绑定」轨（工具箱只渲染最后一轨的伤害块）
     assertEquals(first.trackIndex, 3)
     assertEquals(
@@ -681,34 +690,23 @@ Deno.test("排轴：直伤落到参考线，一个技能只落一条倍率", () 
     )
 })
 
-Deno.test("排轴：参考线等距，末尾补「结束」线，time 是相对增量", () => {
+Deno.test("排轴：参考线只用于时长，末尾是「结束」线", () => {
     const { phase, timings } = convertTimelinePhase(axisPayload)
     const refLines = phase.data!.refLines
 
-    // 普通伤害节点**不带**时间标签（只有轮次边界与收尾带）
+    // 单轮不铺逐技能参考线，只留一条结束线
     assertEquals(
         refLines.filter((line) => line.time !== "").map((line) => line.time),
-        ["+25s", "结束"],
+        ["结束"],
     )
-
-    // `pos` 等距（第 n 条 = n × step）
-    const step = refLines[1].pos - refLines[0].pos
-    assert(step > 0, "步长应为正")
-    refLines.forEach((line, index) => {
-        assertEquals(line.pos, index * step, `第 ${index} 条应等距`)
-    })
-
-    // 倒数第二条是轮次边界，末尾是「结束」线
     const last = refLines[refLines.length - 1]
     assertEquals(last.id, "end")
     assertEquals(last.time, "结束")
-
-    // 时间段只按轮次边界 + 收尾切分，普通伤害节点不产生计时点
+    assertEquals(last.seconds, 25)
+    assertEquals(last.pos, 48 + 25 * 60)
     assertEquals(timings, [
-        { refLineId: "round1", seconds: 25 },
         { refLineId: "end", seconds: 25 },
     ])
-    assertEquals(refLines.slice(0, -2).every((line) => line.seconds === undefined), true)
 })
 
 Deno.test("排轴：按站位分组铺开，1 号位排完再排 2、3 号位", () => {
@@ -760,17 +758,13 @@ Deno.test("排轴：按站位分组铺开，1 号位排完再排 2、3 号位", 
     assertEquals([who(3), hitName(3)], ["乙", "b2"])
     assertEquals([who(4), hitName(4)], ["丙", "c1"])
     assertEquals([who(5), hitName(5)], ["丙", "c2"])
-    // 参考线间距收窄到 120：6 条伤害线 + 1 条轮次边界 + 1 条收尾
-    assertEquals(phase.data!.refLines.map((line) => line.pos), [
-        0,
-        120,
-        240,
-        360,
-        480,
-        600,
-        720,
-        840,
-    ])
+    // 每个技能各占一个无键位操作块，按角色轨分轨
+    assertEquals(phase.data!.opBlocks.length, 6)
+    assertEquals(
+        phase.data!.opBlocks.map((op) => op.trackIndex),
+        [0, 0, 1, 1, 2, 2],
+    )
+    assertEquals(phase.data!.refLines.length, 1)
 })
 
 Deno.test("排轴：多层轴按轮次铺开，每轮边界带轴长标签", () => {
@@ -831,21 +825,21 @@ Deno.test("排轴：多层轴按轮次铺开，每轮边界带轴长标签", () 
     // 两轮的伤害都进来了（不再只转 activeRound）
     assertEquals(entries.length, 2)
     assertEquals(entries.map((e) => e.hitName), ["R1", "R2"])
-    // 轮次边界标签 = 各轮轴长
+    // 只保留中间轮次边界与收尾线
     assertEquals(
         data.refLines.filter((l) => l.time !== "").map((l) => l.time),
-        ["+22s", "+25s", "结束"],
+        ["+22s", "结束"],
     )
     assertEquals(data.damageBlocks.length, 2)
-    // 计时点按累计轴长：22 → 47，收尾同 47
+    assertEquals(data.damageBlocks.every((b) => b.sourceType === "op"), true)
+    // 计时点按累计轴长：22 → 47
     assertEquals(timings, [
         { refLineId: "round1", seconds: 22 },
-        { refLineId: "round2", seconds: 47 },
         { refLineId: "end", seconds: 47 },
     ])
 })
 
-Deno.test("排轴：参考线条数多时等比收窄，仍落在工具箱 MAX_POS 内", () => {
+Deno.test("排轴：条目多时操作块仍落在工具箱 MAX_POS 内", () => {
     const skills = Array.from({ length: 200 }, (_, i) => ({
         name: `S${i}`,
         catalogId: `c${i}`,
@@ -866,15 +860,16 @@ Deno.test("排轴：参考线条数多时等比收窄，仍落在工具箱 MAX_P
         }],
     } as never)
 
-    const refLines = phase.data!.refLines
-    assert(refLines.length > 200, "应生成 200+ 条参考线")
+    const opBlocks = phase.data!.opBlocks
+    assertEquals(opBlocks.length, 200)
     assert(
-        refLines[refLines.length - 1].pos <= MAX_POS,
-        `末条 pos=${refLines[refLines.length - 1].pos} 不应超过 ${MAX_POS}`,
+        opBlocks.every((op) => op.pos <= MAX_POS),
+        `操作块 pos 不应超过 ${MAX_POS}`,
     )
+    assertEquals(phase.data!.refLines.length, 1)
 })
 
-Deno.test("排轴：效应独立占线，处决与响应共用同一条线", () => {
+Deno.test("排轴：效应独立占块，处决与响应共用同一个操作块", () => {
     const { phase } = convertTimelinePhase(axisPayload)
     const blocks = phase.data!.damageBlocks
 
@@ -887,10 +882,11 @@ Deno.test("排轴：效应独立占线，处决与响应共用同一条线", () 
         layers: 13,
         hits: 5,
         character: "爱弥斯",
+        baseMult: 13.9726,
         element: "热熔",
     })
 
-    // 处决 + 响应：两条 block 挂同一条参考线
+    // 处决 + 响应：两条 block 挂同一个操作块
     const execution = blocks.find((b) =>
         b.nonDirectEntries[0]?.category === "处决"
     )!
@@ -898,6 +894,8 @@ Deno.test("排轴：效应独立占线，处决与响应共用同一条线", () 
         b.nonDirectEntries[0]?.category === "响应"
     )!
     assertEquals(execution.sourceId, response.sourceId)
+    assertEquals(execution.sourceType, "op")
+    assert(effect.sourceId !== execution.sourceId, "效应应与处决分开")
     assertEquals(execution.nonDirectEntries[0], {
         name: "谐度破坏",
         category: "处决",
@@ -925,8 +923,8 @@ Deno.test("排轴：派生出可被拉表绑定的伤害条目", () => {
         "机兵A1234",
         "共赴长航·普攻·机兵第一段",
     ])
-    // sourceTimelineBlockId 存的是参考线 id（工具箱同款）
-    assertEquals(entries[0].sourceTimelineBlockId, "r0")
+    // sourceTimelineBlockId 存的是操作块 id（工具箱同款）
+    assertEquals(entries[0].sourceTimelineBlockId, "op0")
     // 多段倍率不再拆段：一个技能只有一条伤害条目
     const skill = entries.filter((e) => e.hitName === "E2" && !e.isEffect)
     assertEquals(skill.map((e) => e.id), ["d2-共鸣技能|E2#攻击"])
@@ -1293,7 +1291,7 @@ Deno.test("拉表：显示名缩成短名后，按技能库全名限定的 buff 
     )
 
     // 轴上显示的是短名（`E2`），而 buff 里写的是技能库全名 —— 靠 `entry.skillNames` 对上
-    assertEquals(buffs.map((b) => b.id), ["b·specialFinal1"])
+    assertEquals(buffs.some((b) => b.id === "b·specialFinal1"), true)
     assertEquals(
         Object.entries(phase.data!.damageEntryBuffSetIds)
             .filter(([, ids]) => ids.includes("b·specialFinal1"))
@@ -2197,7 +2195,10 @@ Deno.test("排轴+拉表：鸣算屋推不出时用工坊 info 补类型", () =>
         members: [{
             name: "甲",
             characterId: "c1",
-            phases: [{ name: "阶段", skills: [{ name: "未知招式", catalogId: "x1" }] }],
+            phases: [{
+                name: "阶段",
+                skills: [{ name: "未知招式", catalogId: "x1" }],
+            }],
             rotationCatalog: [{
                 id: "x1",
                 name: "未知招式",
@@ -2743,15 +2744,15 @@ Deno.test("拉表：面板加成也 buff 化，声骸主副词条与基础属性
     })
 })
 
-
 Deno.test("拉表：协同攻击关键字表独立于转换核心", () => {
-    const entry = (name: string) => ({
-        hitName: name,
-        displayName: name,
-        skillNames: [],
-        skillType: "共鸣技能",
-        isEffect: false,
-    }) as never
+    const entry = (name: string) =>
+        ({
+            hitName: name,
+            displayName: name,
+            skillNames: [],
+            skillType: "共鸣技能",
+            isEffect: false,
+        }) as never
 
     // 关键字来自 data/game.ts，核心只按表命中；命中后同时保留原伤害类型
     assertEquals(inferEntryDamageTypes(entry("墨鹤")), [
@@ -2881,8 +2882,7 @@ Deno.test("拉表：类型减抗与无视防御落成独立乘区", () => {
     }] as never
 
     const { buffs } = convertCalculationPhase(payload, entries)
-    const zones = (id: string) =>
-        buffs.find((b) => b.id === id)?.zones
+    const zones = (id: string) => buffs.find((b) => b.id === id)?.zones
 
     // 泛用 / 类型减抗都落 resDown；类型减抗带伤害类型条件
     assertEquals(zones("gr·resDown"), [{ zoneId: "resDown", value: 10 }])

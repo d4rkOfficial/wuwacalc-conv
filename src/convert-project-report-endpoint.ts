@@ -45,7 +45,6 @@ export const handleProjectReport = async (
         code,
         detail.detail?.title ?? "",
         parts,
-        undefined,
         detail.detail?.description ?? "",
     )
     const profile = parts.team.conditionProfile
@@ -61,9 +60,7 @@ export const handleProjectReport = async (
                 Number(matched[2]) === profile.refinements[index]
         })
     })
-    const selectedConfigIndex = requestedVariant
-        ? configIndex!
-        : matchedIndex
+    const selectedConfigIndex = requestedVariant ? configIndex! : matchedIndex
     if (variants.length) {
         report.configVariants = variants.map((variant, index) => ({
             index,
